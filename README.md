@@ -7,7 +7,9 @@ Musicdisk and Tuner.
 
 - **Channels:** Pluto TV and Samsung TV Plus, the public lists from [iptv-org](https://github.com/iptv-org/iptv), and
   your own M3U playlists and Xtream Codes accounts.
-- **TV guide:** now and next on every channel that has one, and a Guide page with what's on across your channels.
+- **TV guide:** now and next on every channel that has one, and a Guide page with what's on across your channels,
+  now or up to 12 hours ahead (LEFT/RIGHT steps the time by half an hour). X there shows only your favourites
+  (remembered).
   Guides come from the services themselves, [i.mjh.nz](https://i.mjh.nz), [epgshare01](https://epgshare01.online),
   your own XMLTV or your Xtream provider.
 - **Favourites and history:** Favourites, Most watched and Recently watched fill the front page as you watch. Search
@@ -16,6 +18,9 @@ Musicdisk and Tuner.
   of the screen with what's on, how far in, and what's next, and fades to the new channel's when you zap. Snow over
   the programme's picture while a channel connects, a card in the middle while it tunes in or buffers, and a
   plain-words message when a channel can't be played.
+- **Pause live TV:** START while watching pauses the picture and the sound, and Tuner keeps taking in the channel
+  meanwhile. START again plays on from where you paused, behind live, and the channel info says how far behind.
+  It holds about 160 MB, five to ten minutes of most channels; changing channel goes back to live.
 - **Audio and subtitles:** LEFT/RIGHT while watching opens a picker with a switch between Audio and Subtitles. Tuner
   starts in your languages, and what you pick is remembered per channel. Switching audio track picks up where you
   are, without a jump.
@@ -74,14 +79,14 @@ are kept in `.userdata/tg5040/Tuner/` and survive the update.
 
 | Button | In the menus | Watching |
 |---|---|---|
-| D-pad | Move (left/right: page) | Up/down: change channel. Left/right: audio and subtitles |
+| D-pad | Move (left/right: page; on the Guide: the time) | Up/down: change channel. Left/right: audio and subtitles |
 | A | Open / watch | Show or hide the channel info |
 | B | Back (on the front page: back to the channel) | Back to the menu |
 | Y | Favourite | Favourite |
-| X | Hide channel (in lists) | Previous channel |
+| X | Hide channel (in lists); on the Guide: favourites only / all | Previous channel |
 | L1/R1 | Page up/down | Picture overlay (scanlines, CRT) |
 | L2/R2 | | Crop black borders on/off |
-| START | Back to the channel you were watching | |
+| START | Back to the channel you were watching | Pause / play on |
 | SELECT | | Stats for nerds |
 | MENU | Quit | Quit |
 
@@ -104,6 +109,10 @@ Y or X deletes one, and START searches. In the first-time setup, START goes to t
 - **Free channels:** OFF uses only your own playlists. **Your playlists:** OFF uses only the free channels (your
   playlists stay in `playlists.txt`, just not loaded). They're never both off. **Refresh channels now** reloads
   everything.
+- **Back up to SD card** and **Restore from SD card:** favourites, hidden channels, Most and Recently watched, the
+  audio and subtitles you picked per channel, and the settings, in one file, `Tuner-backup.txt`, at the top of the SD
+  card. Copy it to a new card (or the other device) and restore it there. Restore asks for A twice, since it replaces
+  what's there.
 - **Suggest favourites**, **Hardware decoding**, **My channels order**, and **Run first-time setup again**.
 
 When the stream runs dry, the picture and the sound pause together and Tuner says Buffering; a stream that keeps

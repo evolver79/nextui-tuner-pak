@@ -11,6 +11,7 @@
 #include <time.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "channels.h"
 #include "sources.h"
 #include "store.h"
@@ -45,6 +46,9 @@ static int dirty_sources, running = 1;
 static Uint32 banner_until, toast_until, last_move;
 static char toast[64];
 static int show_osd;
+static time_t guide_at;   // the Guide page's time (LEFT/RIGHT, in half hours); 0 = now
+#define GUIDE_AHEAD (12 * 3600)   // how far ahead the Guide page goes
+static Uint32 restore_armed;   // Settings > Restore: A once arms it (for a few seconds), A again restores
 static char audio_label[64]; static Uint32 audio_at;   // a notice mid-screen (only one audio track)
 // LEFT/RIGHT while watching: the picker (audio | subtitles). Its tabs, which is shown, the row focused, when it was
 // last used (it closes by itself after PICK_MS).
@@ -123,7 +127,7 @@ static void build_view(void) {
     if (!visible(c)) continue;
     if (list_kind == LIST_FAVS && !is_fav(c->key)) continue;
     if (list_kind == LIST_GENRE && c->genre != list_genre) continue;
-    if (list_kind == LIST_NOW && !c->nprogs) continue;
+    if (list_kind == LIST_NOW && (!c->nprogs || (set.guide_favs && !is_fav(c->key)))) continue;
     if (list_kind == LIST_MINE && (!is_mine(c) || (!mine_group_all && strcmp(c->group, mine_group)))) continue;
     if (list_kind == LIST_SEARCH && !contains_ci(c->name, query)) continue;
     if (list_kind == LIST_MOST && watch_score(c->key) < 30) continue;
@@ -197,7 +201,17 @@ static const MenuItem INDEX_ITEMS[] = { {"Favourites", 101}, {"Most watched", 10
                                         {"Guide", 300}, {"Search", 400}, {"Settings", 900} };
 #define NINDEX 9
 static int index_of(int page) { for (int i = 0; i < NINDEX; i++) if (INDEX_ITEMS[i].page == page) return i; return 0; }
-#define NSETTINGS 18
+#define NSETTINGS 20
+// The backup file, at the top of the SD card (where it's easy to find and copy), else in the data folder.
+static void backup_path(char *out, size_t n) {
+  const char *sd = getenv("SDCARD_PATH"); struct stat st;
+  if (!sd || stat(sd, &st) != 0) sd = stat("/mnt/SDCARD", &st) == 0 ? "/mnt/SDCARD" : data_dir;
+  snprintf(out, n, "%s/Tuner-backup.txt", sd);
+}
+static void backup_date(char *out, size_t n) {   // "2026-11-29 21:04", or "" when there is none
+  char p[600]; struct stat st; backup_path(p, sizeof p); out[0] = 0;
+  if (stat(p, &st) == 0) strftime(out, n, "%Y-%m-%d %H:%M", localtime(&st.st_mtime));
+}
 static void setting_row(int i, Row *r) {
   memset(r, 0, sizeof *r);
   switch (i) {
@@ -218,7 +232,15 @@ static void setting_row(int i, Row *r) {
     case 14: snprintf(r->text, sizeof r->text, "Suggest favourites"); snprintf(r->detail, sizeof r->detail, "%s", set.suggest_favs ? "ON" : "OFF"); break;
     case 15: snprintf(r->text, sizeof r->text, "Hardware decoding"); snprintf(r->detail, sizeof r->detail, "%s", set.hwdec ? "ON" : "OFF"); break;
     case 16: snprintf(r->text, sizeof r->text, "Crop black borders"); snprintf(r->detail, sizeof r->detail, "%s  (L2/R2)", set.autocrop ? "AUTO" : "OFF"); break;
-    case 17: snprintf(r->text, sizeof r->text, "Run first-time setup again"); break;
+    case 17: case 18: {
+      char d[32]; backup_date(d, sizeof d);
+      snprintf(r->text, sizeof r->text, "%s", i == 17 ? "Back up to SD card" : "Restore from SD card");
+      if (i == 18 && restore_armed && SDL_GetTicks() - restore_armed < 4000) snprintf(r->detail, sizeof r->detail, "A again to replace what's here");
+      else if (d[0]) snprintf(r->detail, sizeof r->detail, "Tuner-backup.txt, %s", d);
+      else snprintf(r->detail, sizeof r->detail, "%s", i == 17 ? "Favourites, hidden, history, settings" : "No backup on the card");
+      break;
+    }
+    case 19: snprintf(r->text, sizeof r->text, "Run first-time setup again"); break;
   }
 }
 
@@ -279,6 +301,13 @@ static void fill_page(void) {
       else if (list_kind == LIST_MINE && !mine_group_all) snprintf(p->title, sizeof p->title, "%s", mine_group[0] ? mine_group : "(no group)");
       else snprintf(p->title, sizeof p->title, "%s", list_kind == LIST_GENRE ? GENRE_NAMES[list_genre] : names[list_kind]);
       p->chs = view; p->nchs = nview;
+      p->at = screen == SCR_GUIDE ? guide_at : 0;
+      if (screen == SCR_GUIDE && guide_at) {
+        char t[8]; strftime(t, sizeof t, "%H:%M", localtime(&guide_at));
+        time_t t0 = time(NULL); struct tm a = *localtime(&guide_at), b = *localtime(&t0);
+        snprintf(p->title, sizeof p->title, "Guide %s%s", a.tm_yday != b.tm_yday ? "tomorrow " : "", t);
+      }
+      if (screen == SCR_GUIDE && set.guide_favs) strncat(p->title, " · Favourites", sizeof p->title - strlen(p->title) - 1);
       // only the rows that can show: a few screens round the view (the list slides through them), not all of a long list
       int L = theme()->list_rows, w0 = cursor - 3 * L < 0 ? 0 : cursor - 3 * L, w1 = cursor + 3 * L + 2 < nview ? cursor + 3 * L + 2 : nview;
       p->row0 = w0; p->nfill = w1 > w0 ? w1 - w0 : 0; p->nrows = nview;
@@ -291,10 +320,13 @@ static void fill_page(void) {
         if (screen == SCR_LIST && i >= cursor - 2 * L && i <= cursor + 2 * L) r->logo = logo_get(view[i]->logo);
       }
       if (!nview) snprintf(p->help, sizeof p->help, "%s", list_kind == LIST_FAVS ? "No favourites yet: press Y on a channel." :
+                           list_kind == LIST_NOW && set.guide_favs ? "None of your favourites has a guide. X shows all channels." :
                            list_kind == LIST_MOST || list_kind == LIST_RECENT ? "Channels you watch show up here by themselves." :
                            list_kind == LIST_MINE ? (sources_warning[0] ? sources_warning : "Add playlists to playlists.txt in Tuner.pak") : "Nothing here.");
       snprintf(p->status, sizeof p->status, "%d/%d", nview ? cursor + 1 : 0, nview);
-      p->hints[0] = "A Watch"; p->hints[1] = "B Back"; p->hints[2] = "Y Fav"; p->hints[3] = screen == SCR_GUIDE ? "" : "X Hide";
+      if (screen == SCR_GUIDE) {   // (B goes back as everywhere; the room goes to the Guide's own buttons)
+        p->hints[0] = "A Watch"; p->hints[1] = "Y Fav"; p->hints[2] = set.guide_favs ? "X All" : "X Favs"; p->hints[3] = "<> Time";
+      } else { p->hints[0] = "A Watch"; p->hints[1] = "B Back"; p->hints[2] = "Y Fav"; p->hints[3] = "X Hide"; }
       break;
     }
     case SCR_SETTINGS:
@@ -472,6 +504,7 @@ static void on_button(int b) {
         }
       }
       if (b == BTN_X && prev_index >= 0 && prev_index < nview) tune_view(prev_index);   // last channel
+      if (b == BTN_START && tv_state() == TV_PLAYING) tv_pause(!tv_paused());   // pause, and play on behind live
       if (b == BTN_B) leave_watch();
       break;
     case SCR_INDEX:
@@ -489,7 +522,7 @@ static void on_button(int b) {
           if (n_my_groups > 1) { screen = SCR_MYGROUPS; cursor = top = 0; }
           else { mine_group_all = 1; open_list(LIST_MINE, 0, SCR_LIST); }
         }
-        else if (pg == 300) open_list(LIST_NOW, 0, SCR_GUIDE);
+        else if (pg == 300) { guide_at = 0; open_list(LIST_NOW, 0, SCR_GUIDE); }
         else if (pg == 400) { screen = SCR_SEARCH; cursor = 0; }
         else screen = SCR_SETTINGS;
       }
@@ -507,10 +540,23 @@ static void on_button(int b) {
       break;
     }
     case SCR_LIST: case SCR_GUIDE:
+      if (screen == SCR_GUIDE && (b == BTN_LEFT || b == BTN_RIGHT)) {   // the Guide's time, in half hours
+        time_t t = time(NULL);
+        if (b == BTN_RIGHT) { time_t nx = guide_at ? guide_at + 1800 : (t / 1800 + 1) * 1800; if (nx <= t + GUIDE_AHEAD) guide_at = nx; }
+        else if (guide_at) guide_at = guide_at - 1800 <= t ? 0 : guide_at - 1800;
+        page_step = 0;
+      }
       cursor += step + page_step; keep_visible(nview);
       if (step || page_step) last_move = SDL_GetTicks();
       if (b == BTN_A) watch(cursor);
-      if (b == BTN_Y && nview) { toggle_fav(view[cursor]->key); if (list_kind == LIST_FAVS) { build_view(); keep_visible(nview); } }
+      if (b == BTN_Y && nview) { toggle_fav(view[cursor]->key); if (list_kind == LIST_FAVS || (list_kind == LIST_NOW && set.guide_favs)) { build_view(); keep_visible(nview); } }
+      if (b == BTN_X && screen == SCR_GUIDE) {   // the Guide: all channels or only favourites (remembered)
+        Channel *at = nview ? view[cursor] : NULL;
+        set.guide_favs = !set.guide_favs; settings_save(&set); build_view();
+        cursor = 0; for (int i = 0; i < nview; i++) if (view[i] == at) cursor = i;   // stay on the same channel if it's there
+        top = 0; keep_visible(nview);
+        say(set.guide_favs ? "Guide: favourites" : "Guide: all channels");
+      }
       if (b == BTN_X && nview && screen == SCR_LIST) { toggle_hidden(view[cursor]->key); say("Hidden"); build_view(); sort_mine(); keep_visible(nview); }
       if (b == BTN_B) {
         if (list_kind == LIST_GENRE) { screen = SCR_GENRES; cursor = top = 0; }
@@ -551,7 +597,22 @@ static void on_button(int b) {
         else if (cursor == 14) { set.suggest_favs = !set.suggest_favs; settings_save(&set); }
         else if (cursor == 15) { set.hwdec = !set.hwdec; tv_hwdec(set.hwdec); settings_save(&set); say(set.hwdec ? "Hardware decoding on" : "Hardware decoding off"); }
         else if (cursor == 16) toggle_crop();
-        else if (cursor == 17) { screen = SCR_SETUP; setup_step = 0; edit_kind = EDIT_LANG; cursor = top = 0; }
+        else if (cursor == 17) { char p[600]; backup_path(p, sizeof p); say(store_backup(p) == 0 ? "Backed up to Tuner-backup.txt" : "Couldn't write the backup"); }
+        else if (cursor == 18) {
+          char p[600], d[32]; backup_path(p, sizeof p); backup_date(d, sizeof d);
+          if (!d[0]) say("No Tuner-backup.txt on the card");
+          else if (!restore_armed || SDL_GetTicks() - restore_armed >= 4000) restore_armed = SDL_GetTicks();
+          else {   // the lists are read again; the settings too, and the channels reloaded for them
+            restore_armed = 0;
+            if (store_restore(p) != 0) say("Couldn't read the backup");
+            else {
+              char pak[512]; snprintf(pak, sizeof pak, "%s", set.pak_dir);
+              settings_load(&set); snprintf(set.pak_dir, sizeof set.pak_dir, "%s", pak);
+              tv_hwdec(set.hwdec); dirty_sources = 1; say("Restored: channels reload when you leave Settings");
+            }
+          }
+        }
+        else if (cursor == 19) { screen = SCR_SETUP; setup_step = 0; edit_kind = EDIT_LANG; cursor = top = 0; }
       }
       if (b == BTN_X && cursor == 9 && set.pin[0]) { set.pin[0] = 0; settings_save(&set); say("PIN removed"); }
       if (b == BTN_B) { screen = SCR_INDEX; cursor = index_of(900); top = 0; if (dirty_sources) { dirty_sources = 0; start_loading(0); } }
@@ -651,13 +712,13 @@ static void save_shot(const char *dir, const char *name) {
 }
 static void shots(const char *dir) {
   themes_still(1);
-  static const Screen scr[] = { SCR_INDEX, SCR_GENRES, SCR_LIST, SCR_GUIDE, SCR_SETTINGS, SCR_SETUP, SCR_SEARCH, SCR_PIN, SCR_WATCH, SCR_MYGROUPS, SCR_LIST };
-  static const char *nm[] = { "index", "genres", "list", "guide", "settings", "setup", "search", "pin", "banner", "mygroups", "list-scrolled" };
+  static const Screen scr[] = { SCR_INDEX, SCR_GENRES, SCR_LIST, SCR_GUIDE, SCR_SETTINGS, SCR_SETUP, SCR_SEARCH, SCR_PIN, SCR_WATCH, SCR_MYGROUPS, SCR_LIST, SCR_GUIDE, SCR_GUIDE };
+  static const char *nm[] = { "index", "genres", "list", "guide", "settings", "setup", "search", "pin", "banner", "mygroups", "list-scrolled", "guide-later", "guide-favs" };
   for (int t = 0; t < NTHEMES; t++) {
     set.theme = t;
     collect_my_groups();
-    for (int k = 0; k < 11; k++) {
-      screen = scr[k]; cursor = top = 0; edit_kind = EDIT_COUNTRY; setup_step = 2; pin_setting = 1; snprintf(query, sizeof query, "NRK");
+    for (int k = 0; k < 13; k++) {
+      screen = scr[k]; cursor = top = 0; guide_at = k == 11 ? (time(NULL) / 1800 + 1) * 1800 : 0;   // guide-later: the next half hour edit_kind = EDIT_COUNTRY; setup_step = 2; pin_setting = 1; snprintf(query, sizeof query, "NRK");
       if (screen == SCR_LIST || screen == SCR_GUIDE || screen == SCR_WATCH) { list_kind = LIST_ALL; build_view(); cursor = k == 10 ? 12 : 2; }   // list-scrolled: the row before peeks out
       if (screen == SCR_GUIDE || screen == SCR_WATCH)   // a made-up guide for the first channels that have none
         for (int i = 0; i < nview && i < 8; i++) {
@@ -672,6 +733,7 @@ static void shots(const char *dir) {
           }
         }
       if (screen == SCR_GUIDE && nview > 2) { if (!is_fav(view[1]->key)) toggle_fav(view[1]->key); if (!is_fav(view[2]->key)) toggle_fav(view[2]->key); }
+      set.guide_favs = k == 12; if (k == 12) { list_kind = LIST_NOW; build_view(); cursor = 0; }   // guide-favs: only the favourites
       for (int frame = 0; frame < (screen == SCR_LIST ? 90 : 40); frame++) {   // lists: logos; all: a page's arrival
         logos_pump();
         ui_frame(); SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
@@ -687,7 +749,7 @@ static void shots(const char *dir) {
     }
   }
   // The screens the loop above can't reach: loading, waiting for Wi-Fi, NO SIGNAL and stats for nerds.
-  for (int k = 0; k < 8; k++) {
+  for (int k = 0; k < 9; k++) {
     ui_frame(); SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
     if (k < 2) {
       screen = SCR_LOADING; load_waiting = k ? 0 : -1;
@@ -705,9 +767,10 @@ static void shots(const char *dir) {
       else if (k == 6) {
         static const char *tabs[2] = { "Audio", "Subtitles" }, *items[4] = { "Off", "English", "Norsk", "English · SDH" };
         draw_testcard(); ui_picker(1, tabs, 2, 1, items, 4, 2, 1);
-      } else { draw_testcard(); if (nview) theme()->banner(view[2 < nview ? 2 : 0], 3, 1); ui_subtitle("I told you, the signal comes back\nwhen the weather clears up."); }
+      } else if (k == 8) { draw_testcard(); ui_busy(1, "PAUSED", "1:24 behind live · START plays on", 0); }
+      else { draw_testcard(); if (nview) theme()->banner(view[2 < nview ? 2 : 0], 3, 1); ui_subtitle("I told you, the signal comes back\nwhen the weather clears up."); }
     }
-    static const char *xn[] = { "loading", "nowifi", "nosignal", "nerd", "audio", "busy", "picker", "subtitle" };
+    static const char *xn[] = { "loading", "nowifi", "nosignal", "nerd", "audio", "busy", "picker", "subtitle", "paused" };
     save_shot(dir, xn[k]); SDL_RenderPresent(ren);
   }
 }
@@ -817,7 +880,7 @@ int main(int argc, char **argv) {
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
     if (tv_state() != TV_OFF) tv_render();
     static Uint32 last_frame; Uint32 now_f = SDL_GetTicks();
-    if (screen == SCR_WATCH && tv_state() == TV_PLAYING && nview) {
+    if (screen == SCR_WATCH && tv_state() == TV_PLAYING && !tv_paused() && nview) {
       if (session_ch != view[watch_index]) { session_ch = view[watch_index]; session_ms = 0; }
       if (last_frame && now_f - last_frame < 1000) session_ms += now_f - last_frame;
       watch_commit(0);   // long sessions are saved every 5 minutes
@@ -830,14 +893,21 @@ int main(int argc, char **argv) {
       // plain tuning screen: the channel info stays up with LOADING (or RECONNECTING), in the theme's style; and
       // BUFFERING over a frozen picture when the stream runs dry while playing
       {   // waiting: a card in the middle with a ring of dots running round (none without Wi-Fi: nothing to wait for)
-        int r = tv_retries(), nowifi = !wifi_up();
-        char l[48];
+        int r = tv_retries(), nowifi = !wifi_up(), paused = tv_paused();
+        char l[48], v[110];
+        snprintf(v, sizeof v, "%s", nowifi ? "Turn it on to keep watching" : nview ? view[watch_index]->name : "");
+        if (paused) {   // how much is held while paused: what you'll be behind live once it plays on
+          int sec = (int)(tv_behind_ms() / 1000);
+          if (tv_pause_full()) snprintf(v, sizeof v, "%d:%02d held · the memory is full", sec / 60, sec % 60);
+          else if (sec) snprintf(v, sizeof v, "%d:%02d behind live · START plays on", sec / 60, sec % 60);
+          else snprintf(v, sizeof v, "START plays on");
+        }
         if (nowifi) snprintf(l, sizeof l, "NO WI-FI");
+        else if (paused) snprintf(l, sizeof l, "PAUSED");
         else if (!plain_loading) snprintf(l, sizeof l, "BUFFERING");
         else if (r) snprintf(l, sizeof l, "RECONNECTING %d OF 3", r);
         else snprintf(l, sizeof l, "TUNING IN");
-        ui_busy(!show_osd && (nowifi || plain_loading || tv_buffering()), l,
-                nowifi ? "Turn it on to keep watching" : nview ? view[watch_index]->name : "", !nowifi);
+        ui_busy(!show_osd && (nowifi || plain_loading || tv_buffering() || paused), l, v, !nowifi && !paused);
       }
       if (!show_osd) { char sub[512]; tv_subtitle(sub, sizeof sub); ui_subtitle(sub); }
       if (pick_open && SDL_GetTicks() - pick_at > PICK_MS) pick_open = 0;

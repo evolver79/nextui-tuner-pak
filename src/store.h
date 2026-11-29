@@ -16,7 +16,8 @@ typedef struct {
   int mine_az;           // your channels A-Z instead of playlist order
   int plain_tuning;      // 1: no snow/picture/hiss while a channel loads, just the channel info and LOADING
   int hwdec;             // 1: H.264/H.265 on the video engine (hwdec.c), 0: always in software
-  int autocrop;          // 1: crop black borders (a 4:3 film pillarboxed in a 16:9 feed fills the screen)
+  int autocrop;
+  int guide_favs;        // the Guide page shows only favourites (X there)          // 1: crop black borders (a 4:3 film pillarboxed in a 16:9 feed fills the screen)
   char pin[5];           // adult PIN, "" = none
   char last_channel[64]; // key of the channel watched last (Tuner starts on it)
   int setup_done;
@@ -54,5 +55,8 @@ void audio_pref_set(const char *key, const char *lang, int pos);
 // The subtitles you chose per channel (subs.txt): 1 and the language (or name) when you chose, "" = off; 0 never.
 int sub_pref_get(const char *key, char *lang, size_t n);
 void sub_pref_set(const char *key, const char *lang);
+// Backup (Settings): the lists and the settings in one text file, and back (then load the settings again). 0 = done.
+int store_backup(const char *file);
+int store_restore(const char *file);
 int was_suggested(const char *key);                // favourite suggestions: each channel once
 void mark_suggested(const char *key);

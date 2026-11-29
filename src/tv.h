@@ -11,7 +11,12 @@ Channel *tv_channel(void);
 int tv_state(void);
 Uint32 tv_tuned_ms(void);
 int tv_retries(void);              // reconnect attempts so far (0-3) for the channel being tuned
-int tv_buffering(void);            // playing, but the stream has run dry (picture frozen, no sound)
+int tv_buffering(void);
+// START while watching: pause (the picture and sound stop; the stream goes on into memory) and play on, behind live.
+void tv_pause(int on);
+int tv_paused(void);
+int tv_pause_full(void);           // paused, and the memory for it is full (the stream will jump ahead there)
+Uint32 tv_behind_ms(void);         // how far behind live the channel plays (0: live)            // playing, but the stream has run dry (picture frozen, no sound)
 void tv_render(void);
 void tv_overlay_step(int dir);
 const char *tv_overlay_name(void);

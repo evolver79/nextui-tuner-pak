@@ -155,7 +155,7 @@ static void list_rows(const Page *p) {
 
 static void guide_row(const Page *p, int i, int y, int sel) {
   Channel *c = p->chs[i];
-  const Programme *cur, *next; now_next(c, time(NULL), &cur, &next);
+  const Programme *cur, *next; now_next(c, p->at ? p->at : time(NULL), &cur, &next);
   char sub[220] = "No guide", num[12], t1[8], t2[8];
   if (cur) { hhmm(t1, sizeof t1, cur->start); hhmm(t2, sizeof t2, cur->stop); snprintf(sub, sizeof sub, "%s–%s  %s", t1, t2, cur->title); }
   snprintf(num, sizeof num, "%d", i + 1);
@@ -165,7 +165,7 @@ static void guide_row(const Page *p, int i, int y, int sel) {
 static void guide_rows(const Page *p) {
   char l[200] = "";
   if (p->cursor >= 0 && p->cursor < p->nchs) {
-    const Programme *cur, *next; now_next(p->chs[p->cursor], time(NULL), &cur, &next);
+    const Programme *cur, *next; now_next(p->chs[p->cursor], p->at ? p->at : time(NULL), &cur, &next);
     if (next) { char t[8], s[200]; hhmm(t, sizeof t, next->start); snprintf(s, sizeof s, "Next %s · %.150s", t, next->title); fit(l, sizeof l, DOT_UI, s, CW - 48); }
   }
   int rows = l[0] ? ROWS - 1 : ROWS;
@@ -295,21 +295,25 @@ static void dot_page(const Page *p) {
 
 // Over the picture: the channel in a pill top left, its number and the time top right, and a card at the bottom
 // with what's on now (how far it has got) and what's next.
+static int behind_s(const Channel *c);
 static int banner_h(const Channel *c) {
-  const Programme *cur, *next; now_next(c, time(NULL), &cur, &next);
+  const Programme *cur, *next; now_next(c, time(NULL) - behind_s(c), &cur, &next);
   int lab = dot_line_h(D, DOT_LABEL_T), tit = dot_line_h(D, DOT_TITLE), bod = dot_line_h(D, DOT_BODY_S);
   return cur ? 34 + lab + 12 + tit + 16 + 24 + 16 + bod + 40 : 34 + tit + 10 + bod + 40;
 }
 // Top right: the channel's number and the time (its name is in the band).
+// How far behind live the channel shown plays (paused, then played on), in seconds; 0 when live.
+static int behind_s(const Channel *c) { return c && c == tv_channel() ? (int)(tv_behind_ms() / 1000) : 0; }
 static void banner_pills(const Channel *c, int number) {
-  (void)c;
-  char t[16], b[48]; clock_str(t, sizeof t, "%H:%M");
-  snprintf(b, sizeof b, "CH %d · %s", number, t);
+  char t[16], b[64]; clock_str(t, sizeof t, "%H:%M");
+  int bs = behind_s(c);
+  if (bs) snprintf(b, sizeof b, "CH %d · %s · %d:%02d BEHIND", number, t, bs / 60, bs % 60);
+  else snprintf(b, sizeof b, "CH %d · %s", number, t);
   dot_pill(D, RIGHT, 36, b, 0, 1, DOT_RIGHT);
 }
 // Inside the band (top y), 30 px inside the content's margin: Now and the times, the title, the progress, what's next.
 static void banner_info(const Channel *c, int y) {
-  time_t now = time(NULL);
+  time_t now = time(NULL) - behind_s(c);   // what's on in the part being watched
   const Programme *cur, *next; now_next(c, now, &cur, &next);
   int lab = dot_line_h(D, DOT_LABEL_T), tit = dot_line_h(D, DOT_TITLE);
   if (!cur) {

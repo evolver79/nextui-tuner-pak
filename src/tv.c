@@ -32,6 +32,7 @@
 #define AUDIO_START 0.3   // seconds queued before sound (and the clock) starts
 #define AUDIO_START_HEAVY 1.5   // ... for streams above 720p (big segments, Wi-Fi needs a head start)
 
+#define TS_MAX_BYTES (160 << 20)   // the time-shift store's limit: ~7 minutes of a 3 Mbit/s 720p channel
 #define DVB_PAGES 40   // DVB subtitle pages kept: they're decoded with the read-ahead (5 s), live ones come ~3 a second
 typedef struct {
   // set by the decode thread, read by the main loop (under lock)
@@ -49,6 +50,12 @@ typedef struct {
   // video packets from the demuxer to the video decoder (so a full frame ring never blocks the audio)
   AVPacket *vpkts[VPKTS]; int vp_head, vp_count;
   SDL_cond *vp_cond;
+  // The time-shift store: a thread of its own reads the stream into it as it comes, and the demuxer plays from it.
+  // Normally it holds the few seconds the network is ahead; while paused it fills, and after a pause the channel
+  // plays from it, behind live, as long as the store holds (TS_MAX_BYTES; when full the reading waits: the stream
+  // then jumps ahead on its own once played up to there).
+  AVPacket **ts; int ts_head, ts_n, ts_cap; long long ts_bytes; int ts_eof; volatile int ts_full;
+  SDL_cond *ts_cond;
   int has_audio, eof, audio_started;
   int heavy;   // > 720p: buffer more before starting
   Uint32 last_frame_at;   // SDL ticks of the last decoded video frame (stall watchdog)
@@ -297,6 +304,36 @@ static void cc_emit(void *ud, double at, double end, const char *text) {
   SDL_UnlockMutex(s->lock);
 }
 
+// Reads the stream into the time-shift store as it comes (it waits only while the store is full).
+typedef struct { Stream *s; AVFormatContext *fmt; } ReadJob;
+static int read_thread(void *arg) {
+  ReadJob *job = arg; Stream *s = job->s;
+  AVPacket *pkt = av_packet_alloc();
+  while (!s->stop) {
+    SDL_LockMutex(s->lock);
+    while (!s->stop && s->ts_bytes >= TS_MAX_BYTES) { s->ts_full = 1; SDL_CondWaitTimeout(s->ts_cond, s->lock, 100); }
+    s->ts_full = 0;
+    SDL_UnlockMutex(s->lock);
+    if (s->stop) break;
+    if (av_read_frame(job->fmt, pkt) < 0) break;
+    s->bytes += pkt->size;
+    AVPacket *q = av_packet_alloc(); av_packet_move_ref(q, pkt);
+    SDL_LockMutex(s->lock);
+    if (s->ts_n == s->ts_cap) {   // grow the ring, unwrapped
+      int cap = s->ts_cap ? s->ts_cap * 2 : 1024;
+      AVPacket **v = malloc(cap * sizeof *v);
+      for (int i = 0; i < s->ts_n; i++) v[i] = s->ts[(s->ts_head + i) % s->ts_cap];
+      free(s->ts); s->ts = v; s->ts_cap = cap; s->ts_head = 0;
+    }
+    s->ts[(s->ts_head + s->ts_n) % s->ts_cap] = q; s->ts_n++; s->ts_bytes += q->size;
+    SDL_CondSignal(s->ts_cond);
+    SDL_UnlockMutex(s->lock);
+  }
+  SDL_LockMutex(s->lock); s->ts_eof = 1; SDL_CondSignal(s->ts_cond); SDL_UnlockMutex(s->lock);
+  av_packet_free(&pkt);
+  return 0;
+}
+
 static int decode_thread(void *arg) {
   Stream *s = arg;
   AVFormatContext *fmt = avformat_alloc_context();
@@ -414,6 +451,8 @@ static int decode_thread(void *arg) {
   }
   fprintf(stderr, "video: %s %dx%d, %s decoding\n", s->vcodec, vst->codecpar->width, vst->codecpar->height, s->hw ? "hardware" : "software");
   SDL_Thread *vt = SDL_CreateThread(video_thread, "video", &job);
+  ReadJob rjob = { s, fmt };
+  SDL_Thread *rt = SDL_CreateThread(read_thread, "read", &rjob);
 
   AVPacket *pkt = av_packet_alloc(); AVFrame *fr = av_frame_alloc();
   AudioDec ad = { ac, swr, ast, fr, NULL, 0 };
@@ -468,8 +507,20 @@ static int decode_thread(void *arg) {
     SDL_LockMutex(s->lock); int vp = s->vp_count; SDL_UnlockMutex(s->lock);
     double aq = (double)SDL_GetQueuedAudioSize(s->audio) / (AUDIO_RATE * 4);
     if (vp >= VPKTS - 1 || ((!ast || aq >= AUDIO_AHEAD) && vp >= 30)) { SDL_Delay(5); continue; }
-    if (av_read_frame(fmt, pkt) < 0) { if (!s->connected) { snprintf(s->error, sizeof s->error, "no signal"); s->failed = 1; } break; }
-    if (pkt->stream_index == vi || pkt->stream_index == ai) s->bytes += pkt->size;
+    {   // the next packet from the time-shift store (waiting a moment for one; the loop goes round meanwhile)
+      SDL_LockMutex(s->lock);
+      if (!s->ts_n && !s->ts_eof) SDL_CondWaitTimeout(s->ts_cond, s->lock, 20);
+      if (!s->ts_n) {
+        int eof = s->ts_eof; SDL_UnlockMutex(s->lock);
+        if (!eof) continue;
+        if (!s->connected && !s->stop) { snprintf(s->error, sizeof s->error, "no signal"); s->failed = 1; }
+        break;
+      }
+      AVPacket *q = s->ts[s->ts_head]; s->ts_head = (s->ts_head + 1) % s->ts_cap; s->ts_n--; s->ts_bytes -= q->size;
+      SDL_CondSignal(s->ts_cond);
+      SDL_UnlockMutex(s->lock);
+      av_packet_move_ref(pkt, q); av_packet_free(&q);
+    }
     int ti = -1;   // which audio track
     for (int k = 0; k < s->ntracks; k++) if (s->track[k].idx == pkt->stream_index) ti = k;
     if (pkt->stream_index == vi) {
@@ -506,6 +557,11 @@ static int decode_thread(void *arg) {
     }
     av_packet_unref(pkt);
   }
+  SDL_WaitThread(rt, NULL);   // (stopped by s->stop, through ffmpeg's interrupt callback too, or at the end)
+  SDL_LockMutex(s->lock);
+  while (s->ts_n) { av_packet_free(&s->ts[s->ts_head]); s->ts_head = (s->ts_head + 1) % s->ts_cap; s->ts_n--; }
+  free(s->ts); s->ts = NULL; s->ts_cap = 0; s->ts_bytes = 0;
+  SDL_UnlockMutex(s->lock);
   cc_close(cc);
   if (dvbc) avcodec_free_context(&dvbc);
   for (int k = 0; k < s->ntracks; k++) keep_free(&keep[k]);
@@ -667,7 +723,7 @@ static int vtt_find_thread(void *arg) {
 }
 static Stream *start_stream(const Channel *c, SDL_AudioDeviceID audio) {
   Stream *s = calloc(1, sizeof *s);
-  s->lock = SDL_CreateMutex(); s->vp_cond = SDL_CreateCond(); s->url = c->url; s->user_agent = c->user_agent; s->audio = audio; s->sar = 1;
+  s->lock = SDL_CreateMutex(); s->vp_cond = SDL_CreateCond(); s->ts_cond = SDL_CreateCond(); s->url = c->url; s->user_agent = c->user_agent; s->audio = audio; s->sar = 1;
   s->want_track = -1; s->want_dvb = -1; s->max_h = set ? set->max_height : 720;
   if (set) snprintf(s->langs, sizeof s->langs, "%s", set->languages);
   s->pref_pos = audio_pref_get(c->key, s->pref_lang, sizeof s->pref_lang);
@@ -708,6 +764,9 @@ static const char *fail_reason = "";   // why the channel gave up, in plain word
 static Uint32 started_at, changed_at, shown_at;   // shown_at: ticks of the last new picture (tv_buffering)
 static double wall_clock, video_offset; static Uint64 wall_at;
 static int rebuf;   // the sound ran dry while playing: the clock (and the picture) wait until it's queued again
+// Paused (START while watching): the clock and the sound stop, the stream goes on into the time-shift store.
+// behind_ms: how far behind live the channel plays (the time paused while the store still took the stream).
+static int paused; static Uint32 behind_ms, paused_tick;
 // How much sound to wait for before going on: AUDIO_START, doubled each time it runs dry again within 10 s (up to
 // 4 s), so a stream that comes barely fast enough plays in longer stretches instead of stuttering.
 static double rebuf_need; static Uint32 rebuf_last;
@@ -795,7 +854,7 @@ void tv_tune(Channel *c) {
   if (itex) { SDL_DestroyTexture(itex); itex = NULL; }
   SDL_PauseAudioDevice(audio, 1); SDL_ClearQueuedAudio(audio);
   cur_ch = c;
-  retries = no_signal = playing = rebuf = 0; wall_at = 0; video_offset = 0; shown_at = 0; crop_reset(); subs_off();
+  retries = no_signal = playing = rebuf = paused = 0; behind_ms = 0; wall_at = 0; video_offset = 0; shown_at = 0; crop_reset(); subs_off();
   started_at = changed_at = SDL_GetTicks();
   if (!c) { if (video) { SDL_DestroyTexture(video); video = NULL; } return; }
   s = start_stream(c, audio);
@@ -807,9 +866,23 @@ Channel *tv_channel(void) { return cur_ch; }
 int tv_state(void) { return !cur_ch ? TV_OFF : no_signal ? TV_NO_SIGNAL : playing ? TV_PLAYING : TV_TUNING; }
 Uint32 tv_tuned_ms(void) { return SDL_GetTicks() - changed_at; }
 int tv_retries(void) { return cur_ch && !no_signal ? retries : 0; }
+int tv_paused(void) { return cur_ch && paused; }
+int tv_pause_full(void) { return cur_ch && paused && s && s->ts_full; }
+Uint32 tv_behind_ms(void) { return cur_ch && !no_signal ? behind_ms : 0; }
+void tv_pause(int on) {
+  if (!s || !cur_ch || no_signal || !playing || on == paused) return;
+  paused = on; paused_tick = SDL_GetTicks();
+  if (on) SDL_PauseAudioDevice(audio, 1);
+  else {   // on from where it stopped: the clock runs on from its frozen time, the stall watchdog starts again
+    if (!rebuf) SDL_PauseAudioDevice(audio, 0);
+    wall_at = SDL_GetPerformanceCounter();
+    SDL_LockMutex(s->lock); s->last_frame_at = SDL_GetTicks(); SDL_UnlockMutex(s->lock);
+  }
+  fprintf(stderr, on ? "paused\n" : "playing on, %.0f s behind live\n", behind_ms / 1000.0);
+}
 // Playing, but the stream has run dry: no new picture for a second and no sound left to play.
 int tv_buffering(void) {
-  if (!cur_ch || !s || no_signal || !playing || !shown_at || SDL_GetTicks() - shown_at < 1000) return 0;
+  if (!cur_ch || !s || no_signal || !playing || paused || !shown_at || SDL_GetTicks() - shown_at < 1000) return 0;
   SDL_LockMutex(s->lock); int frames = s->count; SDL_UnlockMutex(s->lock);
   return rebuf || (!frames && (!s->has_audio || SDL_GetQueuedAudioSize(audio) < AUDIO_RATE * 4 / 20));
 }
@@ -1042,7 +1115,12 @@ void tv_render(void) {
   nerd_tick();
   // Stall watchdog: reconnect when a stream fails to open, stops delivering frames for 5 s, or hasn't shown a
   // picture 15 s after starting. After 3 tries in a row: NO SIGNAL (and the channel is marked dead for a week).
-  if (!no_signal) {
+  if (paused) {   // the time paused counts as behind live while the store still takes the stream
+    Uint32 t = SDL_GetTicks();
+    if (!s->ts_full) behind_ms += t - paused_tick;
+    paused_tick = t;
+  }
+  if (!no_signal && !paused) {
     Uint32 now_t = SDL_GetTicks();
     SDL_LockMutex(s->lock); int conn = s->connected; Uint32 last = s->last_frame_at; SDL_UnlockMutex(s->lock);
     const char *why = s->failed ? s->error : (conn && now_t - last > 5000) ? "stalled" : (!conn && now_t - started_at > 15000) ? "timeout" : NULL;
@@ -1054,7 +1132,7 @@ void tv_render(void) {
       else {
         retries++;
         fprintf(stderr, "%s: %s, reconnecting (try %d)\n", cur_ch->name, why, retries);
-        stop_stream(s); s = start_stream(cur_ch, audio); started_at = now_t; playing = rebuf = 0; wall_at = 0; video_offset = 0; subs_off();
+        stop_stream(s); s = start_stream(cur_ch, audio); started_at = now_t; playing = rebuf = 0; behind_ms = 0; wall_at = 0; video_offset = 0; subs_off();
       }
     } else if (conn && now_t - last < 1000 && now_t - started_at > 30000) retries = 0;  // healthy again
   }
@@ -1091,7 +1169,8 @@ void tv_render(void) {
     double clock;
     Uint64 nowc = SDL_GetPerformanceCounter();
     int no_sound = !s->has_audio || s->video_read - s->audio_pts > 2.0;
-    if (!rebuf && !no_sound && queued <= 0.02) {
+    if (paused) ;   // (the sound is stopped on purpose, not run dry)
+    else if (!rebuf && !no_sound && queued <= 0.02) {
       double base = s->heavy ? AUDIO_START_HEAVY : AUDIO_START;
       rebuf_need = rebuf_last && SDL_GetTicks() - rebuf_last < 10000 ? (rebuf_need * 2 > 4 ? 4 : rebuf_need * 2) : base;
       if (rebuf_need < base) rebuf_need = base;
@@ -1104,7 +1183,7 @@ void tv_render(void) {
       rebuf = 0; SDL_PauseAudioDevice(audio, 0);
       fprintf(stderr, "audio back (%.0f ms queued): clock goes on\n", queued * 1000);
     }
-    if (rebuf && wall_at) { clock = wall_clock; wall_at = nowc; }   // stopped
+    if ((rebuf || paused) && wall_at) { clock = wall_clock; wall_at = nowc; }   // stopped
     else if (s->has_audio && queued > 0.02) {
       // The queued amount only drops a whole audio chunk (~21 ms) at a time, so the raw audio clock moves in steps,
       // which bunches up 50 fps frames and drops some. Run smoothly on the timer and ease towards the audio clock;

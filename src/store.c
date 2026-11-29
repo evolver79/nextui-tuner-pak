@@ -146,6 +146,7 @@ void settings_load(Settings *s) {
     else if (!strcmp(k, "plain_tuning")) s->plain_tuning = atoi(v);
     else if (!strcmp(k, "hwdec")) s->hwdec = atoi(v);
     else if (!strcmp(k, "autocrop")) s->autocrop = atoi(v);
+    else if (!strcmp(k, "guide_favs")) s->guide_favs = atoi(v);
     else if (!strcmp(k, "mine_az")) s->mine_az = atoi(v);
     else if (!strcmp(k, "suggest_favs")) s->suggest_favs = atoi(v);
     else if (!strcmp(k, "free_off")) s->free_off = atoi(v);
@@ -162,8 +163,8 @@ void settings_load(Settings *s) {
 void settings_save(const Settings *s) {
   char p[600]; path(p, sizeof p, "settings.ini");
   FILE *f = fopen(p, "w"); if (!f) return;
-  fprintf(f, "languages=%s\ncountries=%s\ngenres=%x\nadult=%d\nmax_height=%d\noverlay=%d\ntheme=%d\nplain_tuning=%d\nhwdec=%d\nautocrop=%d\nmine_az=%d\nsuggest_favs=%d\nfree_off=%d\nmine_off=%d\npin=%s\nlast_channel=%s\nsetup_done=%d\ncustom_m3u=%s\ncustom_xmltv=%s\n",
-          s->languages, s->countries, s->genres, s->adult, s->max_height, s->overlay, s->theme, s->plain_tuning, s->hwdec, s->autocrop, s->mine_az, s->suggest_favs, s->free_off, s->mine_off, s->pin, s->last_channel, s->setup_done, s->custom_m3u, s->custom_xmltv);
+  fprintf(f, "languages=%s\ncountries=%s\ngenres=%x\nadult=%d\nmax_height=%d\noverlay=%d\ntheme=%d\nplain_tuning=%d\nhwdec=%d\nautocrop=%d\nguide_favs=%d\nmine_az=%d\nsuggest_favs=%d\nfree_off=%d\nmine_off=%d\npin=%s\nlast_channel=%s\nsetup_done=%d\ncustom_m3u=%s\ncustom_xmltv=%s\n",
+          s->languages, s->countries, s->genres, s->adult, s->max_height, s->overlay, s->theme, s->plain_tuning, s->hwdec, s->autocrop, s->guide_favs, s->mine_az, s->suggest_favs, s->free_off, s->mine_off, s->pin, s->last_channel, s->setup_done, s->custom_m3u, s->custom_xmltv);
   fclose(f);
 }
 
@@ -273,4 +274,57 @@ void sub_pref_set(const char *key, const char *lang) {
   FILE *f = fopen(p, "w"); if (!f) return;
   for (int k = 0; k < nsprefs; k++) fprintf(f, "%s %s\n", sprefs[k].key, sprefs[k].lang[0] ? sprefs[k].lang : "-");
   fclose(f);
+}
+
+// --- backup: the lists and the settings in one text file, a [file] line before each file's lines ------------------
+static const char *BACKUP_FILES[] = { "settings.ini", "favourites.txt", "hidden.txt", "watched.txt", "recent.txt",
+                                      "audio.txt", "subs.txt", "suggested.txt" };
+#define NBACKUP (int)(sizeof BACKUP_FILES / sizeof BACKUP_FILES[0])
+
+int store_backup(const char *file) {
+  char tmp[600]; snprintf(tmp, sizeof tmp, "%s.new", file);
+  FILE *out = fopen(tmp, "w"); if (!out) return -1;
+  char when[32]; time_t t = time(NULL); strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&t));
+  fprintf(out, "# Tuner backup, %s: favourites, hidden channels, what you watched, audio and subtitle choices and\n"
+               "# settings. Settings > Restore from SD card reads it back, also on another card or device.\n", when);
+  for (int i = 0; i < NBACKUP; i++) {
+    char p[600]; path(p, sizeof p, BACKUP_FILES[i]);
+    FILE *f = fopen(p, "r"); if (!f) continue;
+    fprintf(out, "[%s]\n", BACKUP_FILES[i]);
+    char line[2048];
+    while (fgets(line, sizeof line, f)) { if (line[0] == '[') continue; fputs(line, out); if (!strchr(line, '\n')) fputc('\n', out); }
+    fclose(f);
+  }
+  int bad = ferror(out); bad |= fclose(out) != 0;
+  if (bad || rename(tmp, file) != 0) { remove(tmp); return -1; }
+  return 0;
+}
+
+static void set_reload(KeySet *s) { free(s->v); s->v = NULL; s->n = 0; set_load(s); }
+
+int store_restore(const char *file) {
+  FILE *in = fopen(file, "r"); if (!in) return -1;
+  FILE *out = NULL; int files = 0;
+  char line[2048];
+  while (fgets(line, sizeof line, in)) {
+    if (line[0] == '[') {   // the next file: one of ours, else skipped
+      char name[64] = ""; sscanf(line, "[%63[^]]]", name);
+      if (out) { fclose(out); out = NULL; }
+      for (int i = 0; i < NBACKUP; i++) if (!strcmp(name, BACKUP_FILES[i])) {
+        char p[600]; path(p, sizeof p, name);
+        if ((out = fopen(p, "w"))) files++;
+      }
+      continue;
+    }
+    if (out && line[0] != '#') fputs(line, out);
+  }
+  if (out) fclose(out);
+  fclose(in);
+  if (!files) return -1;
+  // everything read again from the files just written
+  set_reload(&favs); set_reload(&hidden); set_reload(&suggested);
+  free(watched); watched = NULL; nwatched = 0; nrecent = 0; watch_load();
+  free(aprefs); aprefs = NULL; naprefs = aprefs_loaded = 0;
+  free(sprefs); sprefs = NULL; nsprefs = sprefs_loaded = 0;
+  return 0;
 }

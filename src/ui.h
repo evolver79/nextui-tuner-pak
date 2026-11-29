@@ -26,6 +26,7 @@ typedef struct {
   char status[128];         // loading message / position
   float leave;              // PAGE_LOADING: 0, or how far the card has gone on its way out (0-1)
   Channel **chs; int nchs;  // PAGE_GUIDE
+  time_t at;                // PAGE_GUIDE: the time it shows (0 = now)
   int tv_on;                // a channel is playing behind the menu
   char input[64];           // PAGE_PIN: the digits ("12_ _"), PAGE_KEYS: the text typed so far
   const char *keys;         // PAGE_KEYS: the keyboard, rows separated by |; cursor = key index
