@@ -191,5 +191,24 @@ with it, and tested on a real TrimUI Brick and Smart Pro.
 - Channel lists: [iptv-org](https://github.com/iptv-org/iptv) and [i.mjh.nz](https://i.mjh.nz); guides also from
   [epgshare01](https://epgshare01.online).
 
-Tuner plays only streams that their services make freely available, plus your own playlists. It hosts no streams and
-isn't affiliated with Pluto TV, Samsung TV Plus or any broadcaster; their names belong to their owners.
+## Legal
+
+Tuner is a media player, like VLC or Kodi. No video files, streams or channel lists are stored in this repository or
+in the pak. At start, Tuner downloads public channel lists from third parties (iptv-org, i.mjh.nz) and guides from the
+services named above, the same way a web browser would, and plays the addresses in them. To the best of our
+knowledge those streams have been made freely available by their owners (Pluto TV and Samsung TV Plus are free,
+ad-supported services). Tuner doesn't get around DRM or other access controls: channels that need a licence key are
+skipped.
+
+We have **no control** over which channels these lists contain or what the streams show. Linking to or playing a
+stream makes no copy of it here, so this repository is **not** a valid target for a DMCA notice. If a channel
+infringes your rights, contact the host that serves the stream, or the list it comes from (for iptv-org: their
+[copyright claim form](https://github.com/iptv-org/iptv/issues/new?template=6_copyright-claim.yml)). If you think
+something in Tuner itself is a problem, [open an issue](../../issues/new?template=legal.yml) and we'll look at it.
+
+Your own M3U playlists and Xtream accounts are yours: you're responsible for having the right to watch what's in
+them. Tuner comes with no playlists or accounts of that kind.
+
+Tuner isn't affiliated with or endorsed by Pluto TV, Samsung TV Plus, iptv-org, i.mjh.nz or any broadcaster. Their
+names and channel logos belong to their owners and are shown only to identify the channels. Tuner is provided as is,
+without warranty (see [LICENSE](LICENSE)).

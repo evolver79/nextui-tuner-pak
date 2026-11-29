@@ -1,0 +1,32 @@
+name: Copyright or legal concern
+description: Something in Tuner itself (its code, its docs or its screenshots) you think infringes your rights
+labels: ["legal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tuner stores no streams or channel lists: it downloads public lists from third parties at start and plays
+        what's in them. To get a **channel or stream** removed, contact the host that serves it, or the list it
+        comes from (for iptv-org: https://github.com/iptv-org/iptv/issues/new?template=6_copyright-claim.yml).
+        Removing a channel from Tuner wouldn't take it off the web.
+
+        Use this form for something in this repository itself.
+  - type: input
+    id: what
+    attributes:
+      label: What is it?
+      description: The file, screenshot or part of Tuner you mean.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is it a problem?
+      description: The work or right concerned, and how you're connected to it.
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: How can we reach you?
+      description: Optional, if you'd rather not talk here.
