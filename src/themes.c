@@ -206,16 +206,23 @@ static void pin_page(const Page *p) {
 static void keys_page(const Page *p) {
   dot_header(D, p->title, p->status);
   // 30 px inside the card: the field, then 4 rows of keys, 80 high at a 92 pitch (Brick), less where the screen is
-  // shorter; 10 keys, or 6 and 3 wide ones, fill the width inside the card (81 and 111 px on the Brick)
+  // shorter; each row fills the width inside the card: single keys are a tenth of it (81 px on the Brick), and the
+  // named keys (DEL, SPACE, OK) share what's left of their row
   int kh = (DOT_CONTENT_BOTTOM - 30 - 228 - 3 * 12) / 4; if (kh > 80) kh = 80;
-  int kp = kh + 12, unit = (IN - 9 * 8) / 10, wide = (IN - 8 * 8 - 6 * unit) / 3;
+  int kp = kh + 12, unit = (IN - 9 * 8) / 10, wide = unit;
   dot_card(D, 40, 96, CW, 228 + 3 * kp + kh + 30 - 96);
   dot_rect(D, 70, 126, IN, 72, 26, DOT_RAISED, 255);   // the text typed so far
   char shown[80]; snprintf(shown, sizeof shown, "%s_", p->input);
   dot_text(D, DOT_VALUE_L, shown, 100, 162 - dot_line_h(D, DOT_VALUE_L) / 2, DOT_TEXT, DOT_LEFT, IN - 54);
-  int k = 0, row = 0, col = 0;
+  int k = 0, row = 0, col = 0, row_start = 1;
   for (const char *q = p->keys; *q; ) {
-    if (*q == '|') { row++; col = 0; q++; continue; }
+    if (*q == '|') { row++; col = 0; q++; row_start = 1; continue; }
+    if (row_start) {   // count the row's single and named keys: the named ones share what the single ones leave
+      int ns = 0, nw = 0;
+      for (const char *r = q; *r && *r != '|'; r++) if (*r == '<') { nw++; while (*r && *r != '>') r++; } else ns++;
+      if (nw) wide = (10 * unit + 9 * 8 - (ns + nw - 1) * 8 - ns * unit) / nw;   // rows end with the full ones
+      row_start = 0;
+    }
     char key[16]; int n = 0;
     if (*q == '<') { q++; while (*q && *q != '>' && n < 14) key[n++] = *q++; if (*q == '>') q++; }
     else key[n++] = *q++;

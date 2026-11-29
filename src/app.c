@@ -67,8 +67,14 @@ static Screen pin_return;
 static char query[48];                             // search text
 static char mine_group[64]; static int mine_group_all = 1, mine_back_cursor;   // your channels: the group being browsed
 static char (*my_groups)[64]; static int *my_group_n, n_my_groups;   // your playlists' groups, in playlist order
-static const char *KEYS = "ABCDEFGHIJ|KLMNOPQRST|UVWXYZ0123|456789<SPACE><DEL><OK>";
+// QWERTY: digits, then the three letter rows; DEL ends the A row (where backspace sits), SPACE and OK end the last
+static const char *KEYS = "1234567890|QWERTYUIOP|ASDFGHJKL<DEL>|ZXCVBNM<SPACE><OK>";
+static const char *KEY_CHARS = "1234567890QWERTYUIOPASDFGHJKL ZXCVBNM ";   // what each key types (by index)
 #define NKEYS 39
+#define KEY_DEL 29
+// Up and down by row: rows 0-2 have 10 keys in a column grid; the last row's SPACE spans columns 7-8 and OK column 9.
+static int key_up(int c) { if (c < 10) return c; if (c < 30) return c - 10; c -= 30; return 20 + (c < 7 ? c : c == 7 ? 7 : 9); }
+static int key_down(int c) { if (c < 20) return c + 10; if (c >= 30) return c; c -= 20; return 30 + (c < 7 ? c : c < 9 ? 7 : 8); }
 static const Theme *theme(void) { return THEMES[set.theme % NTHEMES]; }
 
 // --- loading the channels in the background ----------------------------------------------------------------------
@@ -592,17 +598,14 @@ static void on_button(int b) {
     case SCR_SEARCH:
       if (b == BTN_LEFT) cursor = (cursor + NKEYS - 1) % NKEYS;
       if (b == BTN_RIGHT) cursor = (cursor + 1) % NKEYS;
-      if (b == BTN_UP) cursor = cursor >= 10 ? cursor - 10 : cursor;
-      if (b == BTN_DOWN) cursor = cursor + 10 < NKEYS ? cursor + 10 : NKEYS - 1;
+      if (b == BTN_UP) cursor = key_up(cursor);
+      if (b == BTN_DOWN) cursor = key_down(cursor);
       if (b == BTN_Y || b == BTN_X) { size_t n = strlen(query); if (n) query[n - 1] = 0; }   // quick delete
       if (b == BTN_A || b == BTN_START) {
         size_t n = strlen(query);
         if (b == BTN_START || cursor == NKEYS - 1) { open_list(LIST_SEARCH, 0, SCR_LIST); break; }   // OK
-        if (cursor == NKEYS - 2) { if (n) query[n - 1] = 0; }                                        // DEL
-        else if (n < sizeof query - 1) {
-          static const char *chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
-          query[n] = chars[cursor]; query[n + 1] = 0;
-        }
+        if (cursor == KEY_DEL) { if (n) query[n - 1] = 0; }                                          // DEL
+        else if (n < sizeof query - 1) { query[n] = KEY_CHARS[cursor]; query[n + 1] = 0; }
       }
       if (b == BTN_B) { screen = SCR_INDEX; cursor = index_of(400); top = 0; }
       break;
