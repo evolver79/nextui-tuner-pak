@@ -7,11 +7,12 @@ set -e
 cd "$(dirname "$0")/.."
 docker build -q -t nextui-iptv-build build >/dev/null
 mkdir -p build/out
-docker run --rm -v "$PWD:/w" nextui-iptv-build sh -c '
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" nextui-iptv-build sh -c '
 set -e
 cd /tmp && tar xJf /w/deps/ffmpeg-6.1.2.tar.xz && cd ffmpeg-6.1.2
 git apply /w/build/ffmpeg-hls-interleave.patch   # HLS: playlists interleaved on their own continuous timelines (ad splices)
 ./configure --prefix=/w/build/out/ffmpeg --enable-static --disable-shared --enable-pic \
+  --enable-cross-compile --arch=aarch64 --target-os=linux --cross-prefix=aarch64-linux-gnu- --pkg-config=pkg-config \
   --disable-programs --disable-doc --disable-debug --disable-everything --disable-autodetect \
   --enable-pthreads --enable-openssl --enable-swresample --enable-swscale \
   --enable-protocol=http,https,tls,tcp,file,crypto,hls \

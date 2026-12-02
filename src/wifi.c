@@ -1,7 +1,7 @@
-// Whether the Wi-Fi can be used, read on its own thread (iw takes a few ms, too long to wait for on the drawing thread):
-// at once when the kernel says the network changed (netlink: wlan0 up or down, an IP address got or lost), and every
-// 3 s besides. Usable means a link to the router and an IPv4 address: joined but still waiting on DHCP counts as off,
-// as no channel can be reached yet. Every channel is streamed, so without it Tuner waits (see app.c).
+// Whether the Wi-Fi can be used, watched on its own thread: at once when the kernel says the network changed (netlink:
+// wlan0 up or down, an IP address got or lost), and every 3 s besides. Usable means wlan0's operstate is "up" and it
+// has an IPv4 address: joined but still waiting on DHCP counts as off, as no channel can be reached yet. Every channel
+// is streamed, so without it Tuner waits (see app.c).
 #include "wifi.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -29,11 +29,13 @@ static int has_ip(void) {   // wlan0 has an IPv4 address (DHCP done)
 }
 
 static void read_once(void) {
-  FILE *f = popen("/usr/sbin/iw dev wlan0 link 2>/dev/null", "r");
-  if (!f) return;
-  char line[160]; int linked = 0;
-  while (fgets(line, sizeof line, f)) if (!strncmp(line, "Connected to", 12)) linked = 1;
-  pclose(f);
+  int linked = 0;
+  FILE *f = fopen("/sys/class/net/wlan0/operstate", "r");
+  if (f) {
+    char state[32] = "";
+    if (fgets(state, sizeof state, f)) linked = !strncmp(state, "up", 2);
+    fclose(f);
+  }
   SDL_AtomicSet(&down, !(linked && has_ip()));
 }
 
@@ -57,14 +59,14 @@ static int run(void *ud) {
     if (poll(&p, 1, 3000) > 0) {
       SDL_Delay(200);   // changes come in bursts (link up, then the address): read once they've settled
       char buf[4096];
-      while (recv(nl, buf, sizeof buf, MSG_DONTWAIT) > 0) {}   // what changed doesn't matter: iw is asked again
+      while (recv(nl, buf, sizeof buf, MSG_DONTWAIT) > 0) {}   // what changed doesn't matter: state is read again
     }
   }
   return 0;
 }
 
 void wifi_start(void) {
-  read_once();   // the first reading before Tuner decides whether to load (a few ms)
+  read_once();   // the first reading before Tuner decides whether to load
   SDL_Thread *t = SDL_CreateThread(run, "wifi-up", NULL);
   if (t) SDL_DetachThread(t);
 }

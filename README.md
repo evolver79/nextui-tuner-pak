@@ -1,6 +1,6 @@
 # Tuner – free TV for NextUI
 
-Free TV channels on the TrimUI Brick and the TrimUI Smart Pro (both `tg5040`). Pick your languages and countries, and Tuner finds the channels,
+Free TV channels on the TrimUI Brick, TrimUI Smart Pro (`tg5040`) and Anbernic RGxx H700 handhelds (`h700`). Pick your languages and countries, and Tuner finds the channels,
 shows what's on now and next, and plays them: Pluto TV, Samsung TV Plus, iptv-org's public lists, or your own M3U
 playlists and Xtream accounts. Drawn with [Dot](https://github.com/evolver79/nextui-dotui), the shared look of Kino,
 Musicdisk and Tuner.
@@ -51,7 +51,7 @@ Musicdisk and Tuner.
 Taken with Tuner's screenshot mode, so no channel is playing: the channel info and the picker sit on the waiting
 screen and the menus on Tuner's teal ground. On the device the live channel plays behind them.
 
-Tested on the Brick and the Smart Pro; each gets the layout for its own screen, and on the Smart Pro 16:9 channels
+Tested on the Brick, the Smart Pro and the Anbernic RG35XX H; each gets the layout for its own screen (including 640×480, 720×480 and 720×720 on H700), and on the Smart Pro 16:9 channels
 fill the screen. On the Smart Pro:
 
 <img src=".github/resources/screenshots/smartpro-guide.png" width="49%" alt="All channels on the Smart Pro's wide screen">
@@ -62,7 +62,7 @@ fill the screen. On the Smart Pro:
 **Pak Store:** look for Tuner under Tools.
 
 **By hand:** download `Tuner.pak.zip` from [Releases](../../releases) and unzip it into a new folder on the SD card,
-`Tools/tg5040/Tuner.pak/`.
+`Tools/tg5040/Tuner.pak/` (TrimUI) or `Tools/h700/Tuner.pak/` (Anbernic H700).
 
 The first start needs Wi-Fi. It asks whether you want the free channels or only your own playlists, then (for the
 free channels) languages, countries and genres, and fetches the channel lists. Religious, shopping, legislative and
@@ -73,7 +73,7 @@ Each start reloads channel lists older than a day and guides older than 6 to 12 
 downloads in the background and is used from the next start.
 
 **Updating:** update from the Pak Store, or unzip a new release over the old folder. Settings, favourites and history
-are kept in `.userdata/tg5040/Tuner/` and survive the update.
+are kept in `.userdata/<platform>/Tuner/` (`tg5040` or `h700`) and survive the update.
 
 ## Controls
 
