@@ -9,7 +9,7 @@ set -e
 F=build/out/ffmpeg
 L=/usr/lib/aarch64-linux-gnu
 aarch64-linux-gnu-gcc -O2 -Wall -Wno-format-truncation -o build/out/tuner \
-  src/app.c src/tv.c src/themes.c ui/dot/src/dot.c src/hwdec.c src/logos.c src/channels.c src/sources.c src/net.c src/subs.c src/cc.c src/store.c src/wifi.c src/vendor/cJSON.c \
+  src/app.c src/tv.c src/themes.c ui/dot/src/dot.c src/hwdec.c src/logos.c src/channels.c src/sources.c src/net.c src/subs.c src/cc.c src/store.c src/wifi.c src/perf.c src/vendor/cJSON.c \
   -Iui/dot/src -I$F/include $(pkg-config --cflags sdl2) \
   $F/lib/libavformat.a $F/lib/libavcodec.a $F/lib/libswscale.a $F/lib/libswresample.a $F/lib/libavutil.a \
   $(pkg-config --libs sdl2) \

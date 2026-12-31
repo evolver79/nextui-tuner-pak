@@ -1,5 +1,7 @@
 #include "net.h"
 #include <libavformat/avformat.h>
+#include <errno.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,14 @@ static char *gunzip(const unsigned char *in, size_t inlen, size_t *outlen) {
   return out;
 }
 
+volatile int net_cert_refused;
+int net_cert_problem(int e) { return e == AVERROR(EKEYEXPIRED) ? 1 : e == AVERROR(EKEYREJECTED) ? 2 : 0; }
+static int opened(int ret) { int c = net_cert_problem(ret); if (c) net_cert_refused = c; return ret >= 0; }
+void net_certs(const char *pak_dir) {
+  char ca[600]; snprintf(ca, sizeof ca, "%s/cacert.pem", pak_dir);
+  setenv("SSL_CERT_FILE", access(ca, R_OK) == 0 ? ca : "/etc/ssl/certs/ca-certificates.crt", 1);   // (the device's own list is older)
+}
+
 char *fetch(const char *url, const char *user_agent, const char *cache_path, long max_age, size_t *len) {
   struct stat st;
   int cached = cache_path && stat(cache_path, &st) == 0;
@@ -45,7 +55,7 @@ char *fetch(const char *url, const char *user_agent, const char *cache_path, lon
   av_dict_set(&opt, "rw_timeout", "15000000", 0);
   if (user_agent && user_agent[0]) av_dict_set(&opt, "user_agent", user_agent, 0);
   char *buf = NULL; size_t n = 0, cap = 0;
-  if (avio_open2(&io, url, AVIO_FLAG_READ, NULL, &opt) >= 0) {
+  if (opened(avio_open2(&io, url, AVIO_FLAG_READ, NULL, &opt))) {
     unsigned char chunk[65536]; int r;
     while ((r = avio_read(io, chunk, sizeof chunk)) > 0) {
       if (n + r + 1 > cap) { cap = (n + r + 1) * 2; buf = realloc(buf, cap); }
@@ -76,7 +86,7 @@ int fetch_to_file(const char *url, const char *user_agent, const char *path, lon
   av_dict_set(&opt, "rw_timeout", "30000000", 0);
   if (user_agent && user_agent[0]) av_dict_set(&opt, "user_agent", user_agent, 0);
   int ok = 0;
-  if (avio_open2(&io, url, AVIO_FLAG_READ, NULL, &opt) >= 0) {
+  if (opened(avio_open2(&io, url, AVIO_FLAG_READ, NULL, &opt))) {
     char tmp[700]; snprintf(tmp, sizeof tmp, "%s.part", path);
     FILE *f = fopen(tmp, "wb");
     if (f) {

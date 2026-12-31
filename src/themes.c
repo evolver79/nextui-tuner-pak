@@ -36,7 +36,9 @@ int themes_init(SDL_Renderer *r, const char *pak_dir) {
   return 0;
 }
 void themes_still(int on) { still = on; dot_set_still(D, on); }
-void ui_frame(void) { dot_frame(D); }
+static int scrolling;   // a focused row's name was too long for it (dot_row scrolls it)
+void ui_frame(void) { scrolling = 0; dot_frame(D); }
+int ui_scrolling(void) { return scrolling; }
 
 static void clock_str(char *b, size_t n, const char *fmt) { time_t t = time(NULL); strftime(b, n, fmt, localtime(&t)); }
 static void hhmm(char *b, size_t n, time_t t) { strftime(b, n, "%H:%M", localtime(&t)); }
@@ -139,12 +141,21 @@ static void list_draw(const Page *p, int n, int rows, int peek, RowFn fn) {
            row_cb, (void *)p);
 }
 
+// Whether dot_row will scroll this (focused) name: the room it has there, less what's at the row's right.
+static void note_scroll(const char *name, int icon, const char *meta, int live, int fav) {
+  int room = CW - 24 - (icon ? 16 + DOT_WELL + 18 : 24);
+  if (meta && *meta) room -= dot_text_w(D, DOT_VALUE, meta) + 18;
+  if (live) room -= 32;
+  if (fav) room -= 38;
+  if (dot_text_w(D, DOT_BODY, name) > room) scrolling = 1;
+}
 static const Channel *row_on;   // the channel playing (its row gets the live dot)
 static void list_row(const Page *p, int i, int y, int sel) {
   if (p->nfill && (i < p->row0 || i >= p->row0 + p->nfill)) return;   // not filled (out of the window round the view)
   const Row *r = &p->rows[i - p->row0];
   char num[12]; snprintf(num, sizeof num, "%d", r->number);
   int live = row_on && i < p->nchs && p->chs[i] == row_on;
+  if (sel) note_scroll(r->text, 1, num, live, r->fav);
   dot_row(D, 40, y, CW, DOT_I_TV, r->text, r->detail[0] ? r->detail : NULL, num, (sel ? DOT_FOCUS : 0) | (r->fav ? DOT_STAR : 0), live);
   if (r->logo) logo_in_well(r->logo, y, sel);
 }
@@ -159,6 +170,7 @@ static void guide_row(const Page *p, int i, int y, int sel) {
   char sub[220] = "No guide", num[12], t1[8], t2[8];
   if (cur) { hhmm(t1, sizeof t1, cur->start); hhmm(t2, sizeof t2, cur->stop); snprintf(sub, sizeof sub, "%s–%s  %s", t1, t2, cur->title); }
   snprintf(num, sizeof num, "%d", i + 1);
+  if (sel) note_scroll(c->name, 0, num, row_on == c, is_fav(c->key));
   dot_row(D, 40, y, CW, 0, c->name, sub, num, (sel ? DOT_FOCUS : 0) | (is_fav(c->key) ? DOT_STAR : 0), row_on == c);
 }
 // The guide: when the selected channel has a next programme, it shows in a pill in the fifth row's place (4 rows).
@@ -176,6 +188,7 @@ static void guide_rows(const Page *p) {
 
 static void menu_row(const Page *p, int i, int y, int sel) {
   const Row *r = &p->rows[i - p->row0];
+  if (sel) note_scroll(r->text, 0, p->kind != PAGE_CHECK && strlen(r->detail) <= 12 ? r->detail : NULL, 0, 0);
   if (p->kind == PAGE_CHECK) {
     dot_row(D, 40, y, CW, 0, r->text, r->detail[0] ? r->detail : NULL, NULL, sel ? DOT_FOCUS : 0, 0);
     dot_toggle(D, RIGHT - 24 - DOT_TOGGLE_W, y + (DOT_ROW_H - DOT_TOGGLE_H) / 2, r->checked, sel);

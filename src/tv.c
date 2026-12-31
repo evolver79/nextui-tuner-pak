@@ -16,10 +16,12 @@
 #include "channels.h"
 #include "store.h"
 #include "tv.h"
+#include "net.h"
 #include "ui.h"
 #include "hwdec.h"
 #include "subs.h"
 #include "cc.h"
+#include "perf.h"
 
 #include "dot.h"
 #define SCREEN_W DOT_W   // the device's screen: Brick 1024x768, Smart Pro 1280x720
@@ -113,11 +115,28 @@ static int ring_put(Stream *s, AVFrame *out, double sar, int damaged) {
   return 0;
 }
 
+// Which YUV this frame is, noted on it for tv_update: what the stream says, else by size (HD is BT.709, SD BT.601),
+// as TVs do. The video engine's frames say nothing themselves, so it comes from the stream's parameters (par).
+static void colour_note(AVFrame *f, enum AVColorSpace cs, enum AVColorRange cr) {
+  if (cs == AVCOL_SPC_UNSPECIFIED || cs == AVCOL_SPC_RESERVED) cs = f->width >= 1280 || f->height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
+  f->colorspace = cs; f->color_range = cr;
+}
+// SDL2 knows three: BT.601 and BT.709 (both limited range) and full-range BT.601. Full-range BT.709 goes as the
+// latter (a slight tint rather than crushed blacks and whites), BT.2020 as BT.709.
+static SDL_YUV_CONVERSION_MODE colour_mode(const AVFrame *f) {
+  if (f->color_range == AVCOL_RANGE_JPEG) return SDL_YUV_CONVERSION_JPEG;
+  switch (f->colorspace) {
+    case AVCOL_SPC_BT709: case AVCOL_SPC_BT2020_NCL: case AVCOL_SPC_BT2020_CL: return SDL_YUV_CONVERSION_BT709;
+    default: return SDL_YUV_CONVERSION_BT601;
+  }
+}
+
 // Video decoder: packets from the queue -> frames in the ring (waits while the ring is full).
 static int video_thread(void *arg) {
   VideoJob *j = arg; Stream *s = j->s;
   struct SwsContext *sws = NULL;
   AVFrame *fr = av_frame_alloc();
+  const enum AVColorSpace par_cs = j->vst->codecpar->color_space; const enum AVColorRange par_cr = j->vst->codecpar->color_range;
   while (!s->stop) {
     SDL_LockMutex(s->lock);
     while (!s->stop && !s->vp_count && !s->eof) SDL_CondWaitTimeout(s->vp_cond, s->lock, 50);
@@ -134,11 +153,11 @@ static int video_thread(void *arg) {
       }
       for (int spins = 0; (r = hwdec_send(j->hw, pkt)) == AVERROR(EAGAIN) && !s->stop && spins < 500; spins++) {
         AVFrame *f; int n = 0;
-        while (!stopped && (f = hwdec_receive(j->hw, &err))) { n++; if (ring_put(s, f, j->sar, 0) < 0) stopped = 1; }
+        while (!stopped && (f = hwdec_receive(j->hw, &err))) { n++; colour_note(f, par_cs, par_cr); if (ring_put(s, f, j->sar, 0) < 0) stopped = 1; }
         if (!n) SDL_Delay(2);
       }
       AVFrame *f;
-      while (!stopped && r >= 0 && (f = hwdec_receive(j->hw, &err))) if (ring_put(s, f, j->sar, 0) < 0) stopped = 1;
+      while (!stopped && r >= 0 && (f = hwdec_receive(j->hw, &err))) { colour_note(f, par_cs, par_cr); if (ring_put(s, f, j->sar, 0) < 0) stopped = 1; }
       if (r < 0 && r != AVERROR(EAGAIN)) err = 1;
       if (err) {   // the engine gave up on this stream: on in software from the next key frame
         fprintf(stderr, "hwdec: failed, decoding in software\n");
@@ -150,13 +169,18 @@ static int video_thread(void *arg) {
     if (avcodec_send_packet(j->vc, pkt) == 0) {
       while (avcodec_receive_frame(j->vc, fr) == 0) {
         AVFrame *out = av_frame_alloc();
-        if (fr->format == AV_PIX_FMT_YUV420P || fr->format == AV_PIX_FMT_YUVJ420P) av_frame_ref(out, fr);
+        enum AVColorSpace cs = fr->colorspace; enum AVColorRange cr = fr->color_range;
+        if (fr->format == AV_PIX_FMT_YUV420P) av_frame_ref(out, fr);
+        else if (fr->format == AV_PIX_FMT_YUVJ420P) { av_frame_ref(out, fr); cr = AVCOL_RANGE_JPEG; }
         else {  // e.g. 10-bit or 4:2:2: convert to plain yuv420p for the texture
           sws = sws_getCachedContext(sws, fr->width, fr->height, fr->format, fr->width, fr->height, AV_PIX_FMT_YUV420P, SWS_FAST_BILINEAR, NULL, NULL, NULL);
           out->format = AV_PIX_FMT_YUV420P; out->width = fr->width; out->height = fr->height;
           av_frame_get_buffer(out, 32);
           sws_scale(sws, (const uint8_t *const *)fr->data, fr->linesize, 0, fr->height, out->data, out->linesize);
+          if (cs == AVCOL_SPC_RGB) cs = AVCOL_SPC_SMPTE170M;   // (what swscale makes of RGB)
+          if (fr->format == AV_PIX_FMT_YUVJ422P || fr->format == AV_PIX_FMT_YUVJ444P) cr = AVCOL_RANGE_MPEG;   // (squeezed by swscale)
         }
+        colour_note(out, cs, cr);
         out->pts = (int64_t)(frame_pts(fr, j->vst) * 1000000);  // microseconds
         if (ring_put(s, out, fr->sample_aspect_ratio.num ? av_q2d(fr->sample_aspect_ratio) : 1.0,
                      fr->decode_error_flags || (fr->flags & AV_FRAME_FLAG_CORRUPT)) < 0) break;
@@ -342,8 +366,10 @@ static int decode_thread(void *arg) {
   av_dict_set(&opt, "rw_timeout", "10000000", 0);
   av_dict_set(&opt, "reconnect", "1", 0);
   if (s->user_agent && s->user_agent[0]) av_dict_set(&opt, "user_agent", s->user_agent, 0);
-  if (avformat_open_input(&fmt, s->url, NULL, &opt) < 0 || avformat_find_stream_info(fmt, NULL) < 0) {
-    snprintf(s->error, sizeof s->error, "no signal"); s->failed = 1; return 0;
+  int err = avformat_open_input(&fmt, s->url, NULL, &opt);
+  if (err < 0 || avformat_find_stream_info(fmt, NULL) < 0) {
+    int cert = net_cert_problem(err);
+    snprintf(s->error, sizeof s->error, cert == 1 ? "certificate date" : cert ? "certificate" : "no signal"); s->failed = 1; return 0;
   }
   // Video: the largest variant up to Max quality (the smallest one if all are bigger).
   int vi = -1, best = -1, max_h = s->max_h > 0 ? s->max_h : 720;
@@ -743,12 +769,12 @@ static void stop_stream(Stream *s) {
 }
 
 
-// --- the engine: one channel at a time, drawn by tv_render() each frame -----------------------------------------
+// --- the engine: one channel at a time, run by tv_update(), drawn by tv_draw() -----------------------------------------
 static SDL_Renderer *ren;
 static SDL_AudioDeviceID audio;
 static Settings *set;
 static SDL_Texture *snow, *overlays[NOVERLAYS], *video;
-static int tex_w, tex_h;
+static int tex_w, tex_h; static SDL_YUV_CONVERSION_MODE tex_mode;   // tex_mode: the YUV the texture was made for
 static Channel *cur_ch;
 static Stream *s;
 static ImageJob *ijob;
@@ -923,10 +949,9 @@ static void sys_read(void) {
   }
   if ((f = fopen("/sys/class/thermal/thermal_zone0/temp", "r"))) { int t; if (fscanf(f, "%d", &t) == 1) sys_temp = t > 1000 ? t / 1000 : t; fclose(f); }
 }
-// Counted every frame: decoded frames, bytes and render loops per second.
+// Once a second: decoded frames, bytes and redraws per second.
 static void nerd_tick(void) {
   static Uint32 at;
-  nerd_loops++;
   Uint32 now = SDL_GetTicks();
   if (now - at < 1000) return;
   double sec = (now - at) / 1000.0; at = now;
@@ -1109,9 +1134,11 @@ static void dvb_draw(SDL_Rect src, SDL_Rect dst) {
   }
 }
 
-// Watchdog, start buffer and A/V sync, then the picture (or the tuning screen, or NO SIGNAL) and the overlay.
-void tv_render(void) {
-  if (!cur_ch) return;
+// Watchdog, start buffer, sound and A/V sync; puts the picture that's due in the texture. Draws nothing. Returns 1
+// when there is a new picture to draw; *wait: ms until the next one is due (call again by then, 15 at most).
+int tv_update(Uint32 *wait) {
+  int fresh = 0; *wait = 15;
+  if (!cur_ch) return 0;
   nerd_tick();
   // Stall watchdog: reconnect when a stream fails to open, stops delivering frames for 5 s, or hasn't shown a
   // picture 15 s after starting. After 3 tries in a row: NO SIGNAL (and the channel is marked dead for a week).
@@ -1125,9 +1152,11 @@ void tv_render(void) {
     SDL_LockMutex(s->lock); int conn = s->connected; Uint32 last = s->last_frame_at; SDL_UnlockMutex(s->lock);
     const char *why = s->failed ? s->error : (conn && now_t - last > 5000) ? "stalled" : (!conn && now_t - started_at > 15000) ? "timeout" : NULL;
     if (why) {
-      if (retries >= 3) {
-        no_signal = 1; mark_dead(cur_ch->key);
-        fail_reason = !strcmp(why, "stalled") ? "The stream stopped." : !strcmp(why, "timeout") ? "No picture after 15 seconds." :
+      int cert = !strncmp(why, "certificate", 11);   // refused: trying again doesn't help, and the clock may be what's wrong, so not dead
+      if (retries >= 3 || cert) {
+        no_signal = 1; if (!cert) mark_dead(cur_ch->key);
+        fail_reason = !strcmp(why, "certificate date") ? "Its certificate has expired, or this device's date is wrong." : cert ? "Its certificate can't be trusted." :
+                      !strcmp(why, "stalled") ? "The stream stopped." : !strcmp(why, "timeout") ? "No picture after 15 seconds." :
                       !strcmp(why, "no video") ? "There is no video in this stream." : "The channel could not be opened."; fprintf(stderr, "%s: giving up (%s)\n", cur_ch->name, why); SDL_PauseAudioDevice(audio, 1); SDL_ClearQueuedAudio(audio); }
       else {
         retries++;
@@ -1149,17 +1178,9 @@ void tv_render(void) {
     if ((s->has_audio && queued >= need) || (!s->has_audio && frames >= (s->heavy ? VQ : 1))) { playing = 1; SDL_PauseAudioDevice(audio, 0); }
     else if (s->audio_started) SDL_PauseAudioDevice(audio, 1);
   }
-  if (no_signal) {
-    ui_no_signal(cur_ch->name, fail_reason);
-  } else if (!s->connected || !playing) {
-    if (!set->plain_tuning) {   // plain: a black screen; the app draws the channel info and LOADING over it
-      draw_tuning(ren, itex, iw, ih, ilogo, snow, SDL_GetTicks() - changed_at);
-      if (!s->audio_started) { SDL_PauseAudioDevice(audio, 0); snow_audio(audio); }
-    }
-    if (retries && !set->plain_tuning) {   // reconnecting: say so over the snow (plain: the app says it)
-      char m[48]; snprintf(m, sizeof m, "Signal lost · reconnecting (%d/3)", retries);
-      ui_notice(m);
-    }
+  if (no_signal) ;
+  else if (!s->connected || !playing) {
+    if (!set->plain_tuning && !s->audio_started) { SDL_PauseAudioDevice(audio, 0); snow_audio(audio); }
   } else {
     // Clock: the audio being heard (end of queued audio minus what's still queued). When the sound runs dry (the
     // Wi-Fi stalls, another audio track is coming), the clock stops and the picture waits with it, then both go on
@@ -1191,7 +1212,9 @@ void tv_render(void) {
       double measured = s->audio_pts - queued;
       double predicted = wall_at ? wall_clock + (double)(nowc - wall_at) / SDL_GetPerformanceFrequency() : measured;
       double diff = measured - predicted;
-      clock = diff > 0.08 || diff < -0.08 ? measured : predicted + diff * 0.05;
+      // (eased by the time gone by, 5 % per 1/60 s: how often this is called varies)
+      double dt = wall_at ? (double)(nowc - wall_at) / SDL_GetPerformanceFrequency() : 0;
+      clock = diff > 0.08 || diff < -0.08 ? measured : predicted + diff * (1 - exp(-dt / 0.325));
       wall_clock = clock; wall_at = nowc;
     }
     else {
@@ -1219,11 +1242,20 @@ void tv_render(void) {
       if (show) { av_frame_free(&show); st_dropped++; osd_drops++; }
       show = s->frames[s->head]; s->head = (s->head + 1) % VQ; s->count--;
     }
-    int h = s->h; double sar = s->sar;
+    if (rebuf || paused) *wait = 10;
+    else if (!s->count) *wait = 4;   // the decoder is behind: soon again
+    else {
+      double ms = (s->frames[s->head]->pts / 1e6 + video_offset - clock - 0.01) * 1000;
+      *wait = ms < 1 ? 1 : ms > 15 ? 15 : (Uint32)ms;
+    }
     SDL_UnlockMutex(s->lock);
     if (show) {
-      if (!video || tex_w != show->width || tex_h != show->height) {
+      SDL_YUV_CONVERSION_MODE mode = old_way("colour") ? SDL_YUV_CONVERSION_BT601 : colour_mode(show);
+      if (!video || tex_w != show->width || tex_h != show->height || mode != tex_mode) {
         if (video) SDL_DestroyTexture(video);
+        SDL_SetYUVConversionMode(mode); tex_mode = mode;
+        fprintf(stderr, "colours: %s, %s range -> %s\n", av_color_space_name(show->colorspace), show->color_range == AVCOL_RANGE_JPEG ? "full" : "limited",
+                mode == SDL_YUV_CONVERSION_BT709 ? "BT.709" : mode == SDL_YUV_CONVERSION_JPEG ? "full-range BT.601" : "BT.601");
         video = SDL_CreateTexture(ren, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, show->width, show->height);
         tex_w = show->width; tex_h = show->height;
       }
@@ -1231,22 +1263,10 @@ void tv_render(void) {
       SDL_UpdateYUVTexture(video, NULL, show->data[0], show->linesize[0], show->data[1], show->linesize[1], show->data[2], show->linesize[2]);
       st_upload_ms += (SDL_GetPerformanceCounter() - t) * 1000.0 / SDL_GetPerformanceFrequency();
       crop_update(show); shown_at = SDL_GetTicks();
-      av_frame_free(&show); st_shown++; osd_frames++;
-    }
-    if (video && h) {  // fit to the screen: 16:9 fills the Smart Pro's, letterboxed on the Brick's 4:3 (after cropping black bars, when that's on)
-      SDL_Rect src = { 0, 0, tex_w, tex_h };
-      if (set->autocrop && crop_w == tex_w && crop_h == tex_h)
-        src = (SDL_Rect){ crop_on.l, crop_on.t, tex_w - crop_on.l - crop_on.r, tex_h - crop_on.t - crop_on.b };
-      double aspect = (double)src.w * sar / src.h, sw = SCREEN_W, sh = SCREEN_W / aspect;
-      if (sh > SCREEN_H) { sh = SCREEN_H; sw = SCREEN_H * aspect; }
-      SDL_Rect dst = { (int)((SCREEN_W - sw) / 2), (int)((SCREEN_H - sh) / 2), (int)sw, (int)sh };
-      SDL_RenderCopy(ren, video, &src, &dst);
-      if (sub_on >= SUB_DVB) dvb_draw(src, dst);
+      av_frame_free(&show); st_shown++; osd_frames++; fresh = 1;
     }
   }
   if (SDL_GetTicks() - osd_at >= 1000) { osd_fps = osd_frames * 1000.0 / (SDL_GetTicks() - osd_at + 1); osd_frames = 0; osd_at = SDL_GetTicks(); }
-  if (overlays[set->overlay % NOVERLAYS]) SDL_RenderCopy(ren, overlays[set->overlay % NOVERLAYS], NULL, NULL);
-
   static Uint32 st_last = 0;
   Uint32 now = SDL_GetTicks();
   if (now - st_last >= 5000 && playing) {
@@ -1258,4 +1278,34 @@ void tv_render(void) {
             aq * 1000, vp, vahead);
     st_decoded = st_shown = st_dropped = st_loops = st_jumps = 0; st_upload_ms = st_present_ms = 0; st_last = now;
   }
+  return fresh;
+}
+
+// The picture as it is now (or the tuning screen, or NO SIGNAL) and the overlay.
+void tv_draw(void) {
+  if (!cur_ch) return;
+  nerd_loops++;
+  if (no_signal) ui_no_signal(cur_ch->name, fail_reason);
+  else if (!playing) {
+    if (!set->plain_tuning) {   // plain: a black screen; the app draws the channel info and LOADING over it
+      draw_tuning(ren, itex, iw, ih, ilogo, snow, SDL_GetTicks() - changed_at);
+      if (retries) {   // reconnecting: say so over the snow (plain: the app says it)
+        char m[48]; snprintf(m, sizeof m, "Signal lost · reconnecting (%d/3)", retries);
+        ui_notice(m);
+      }
+    }
+  } else {
+    SDL_LockMutex(s->lock); int h = s->h; double sar = s->sar; SDL_UnlockMutex(s->lock);
+    if (video && h) {  // fit to the screen: 16:9 fills the Smart Pro's, letterboxed on the Brick's 4:3 (after cropping black bars, when that's on)
+      SDL_Rect src = { 0, 0, tex_w, tex_h };
+      if (set->autocrop && crop_w == tex_w && crop_h == tex_h)
+        src = (SDL_Rect){ crop_on.l, crop_on.t, tex_w - crop_on.l - crop_on.r, tex_h - crop_on.t - crop_on.b };
+      double aspect = (double)src.w * sar / src.h, sw = SCREEN_W, sh = SCREEN_W / aspect;
+      if (sh > SCREEN_H) { sh = SCREEN_H; sw = SCREEN_H * aspect; }
+      SDL_Rect dst = { (int)((SCREEN_W - sw) / 2), (int)((SCREEN_H - sh) / 2), (int)sw, (int)sh };
+      SDL_RenderCopy(ren, video, &src, &dst);
+      if (sub_on >= SUB_DVB) dvb_draw(src, dst);
+    }
+  }
+  if (overlays[set->overlay % NOVERLAYS]) SDL_RenderCopy(ren, overlays[set->overlay % NOVERLAYS], NULL, NULL);
 }

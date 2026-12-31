@@ -19,6 +19,8 @@
 #include "ui.h"
 #include "logos.h"
 #include "wifi.h"
+#include "net.h"
+#include "perf.h"
 #include "dot.h"
 
 // Pad buttons in the Brick's own names (it reports an Xbox layout with Nintendo labels).
@@ -548,7 +550,7 @@ static void on_button(int b) {
       }
       cursor += step + page_step; keep_visible(nview);
       if (step || page_step) last_move = SDL_GetTicks();
-      if (b == BTN_A) watch(cursor);
+      if (b == BTN_A && nview) watch(cursor);
       if (b == BTN_Y && nview) { toggle_fav(view[cursor]->key); if (list_kind == LIST_FAVS || (list_kind == LIST_NOW && set.guide_favs)) { build_view(); keep_visible(nview); } }
       if (b == BTN_X && screen == SCR_GUIDE) {   // the Guide: all channels or only favourites (remembered)
         Channel *at = nview ? view[cursor] : NULL;
@@ -793,6 +795,80 @@ static void log_masked(void *avcl, int level, const char *fmt, va_list vl) {
   fputs(out, stderr);
 }
 
+// --- drawing ------------------------------------------------------------------------------------------------------
+// The screen is drawn again only when it can look different (see redraw_every): a new picture, something moving, or a
+// button; else ten times a second, which catches whatever changes by itself (the clock, a logo, a message).
+#define FRAME_MS 16      // the most often it draws: on h700 vsync lets frames through unevenly (0.1 to 33 ms apart)
+#define LIVELY_MS 1000   // after a button, or something coming up or going: drawn at every refresh this long
+#define MOVING_MS 33     // a title scrolling by, the ring of dots
+#define REST_MS 100      // (Dot starts its slides over after 200 ms without a frame: stay well below that)
+static Uint32 lively_until;
+static int spinning;     // the busy card's ring is running round
+static void lively(void) { lively_until = SDL_GetTicks() + LIVELY_MS; }
+static unsigned seen_now;   // what is up on the screen, as a hash: another one than at the last draw means motion
+static void seen(int v) { seen_now = seen_now * 31u + (unsigned)v + 1; }
+
+static void draw(void) {
+  static unsigned seen_last;
+  seen_now = 0; spinning = 0;
+  ui_frame();
+  SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
+  tv_draw();
+  if (screen == SCR_WATCH) {
+    int plain_loading = set.plain_tuning && tv_state() == TV_TUNING;
+    // stats for nerds (SELECT) is shown alone: the info goes down, the messages wait
+    int info = !show_osd && (plain_loading || SDL_GetTicks() < banner_until);
+    if (nview) theme()->banner(view[watch_index], watch_index + 1, info);
+    seen(info);
+    // plain tuning screen: the channel info stays up with LOADING (or RECONNECTING), in the theme's style; and
+    // BUFFERING over a frozen picture when the stream runs dry while playing
+    {   // waiting: a card in the middle with a ring of dots running round (none without Wi-Fi: nothing to wait for)
+      int r = tv_retries(), nowifi = !wifi_up(), paused = tv_paused();
+      char l[48], v[110];
+      snprintf(v, sizeof v, "%s", nowifi ? "Turn it on to keep watching" : nview ? view[watch_index]->name : "");
+      if (paused) {   // how much is held while paused: what you'll be behind live once it plays on
+        int sec = (int)(tv_behind_ms() / 1000);
+        if (tv_pause_full()) snprintf(v, sizeof v, "%d:%02d held · the memory is full", sec / 60, sec % 60);
+        else if (sec) snprintf(v, sizeof v, "%d:%02d behind live · START plays on", sec / 60, sec % 60);
+        else snprintf(v, sizeof v, "START plays on");
+      }
+      if (nowifi) snprintf(l, sizeof l, "NO WI-FI");
+      else if (paused) snprintf(l, sizeof l, "PAUSED");
+      else if (!plain_loading) snprintf(l, sizeof l, "BUFFERING");
+      else if (r) snprintf(l, sizeof l, "RECONNECTING %d OF 3", r);
+      else snprintf(l, sizeof l, "TUNING IN");
+      int busy = !show_osd && (nowifi || plain_loading || tv_buffering() || paused);
+      ui_busy(busy, l, v, !nowifi && !paused);
+      seen(busy); spinning = busy && !nowifi && !paused;
+    }
+    if (!show_osd) { char sub[512]; tv_subtitle(sub, sizeof sub); ui_subtitle(sub); }
+    if (pick_open && SDL_GetTicks() - pick_at > PICK_MS) pick_open = 0;
+    {
+      static const char *tabs[2] = { "Audio", "Subtitles" };
+      PickList l; pick_list(pick_tab, &l);
+      int two = pick_audios() >= 2 && pick_subs();
+      ui_picker(pick_open && !show_osd, two ? tabs : tabs + pick_tab, two ? 2 : 1, two ? pick_tab : 0, l.ptr, l.n, pick_cur, l.in_use);
+    }
+    if (audio_at && !show_osd && !ui_audio(audio_label, audio_at)) audio_at = 0;
+    if (show_osd) {   // stats for nerds (SELECT)
+      char l[12][96]; int n = tv_nerd(l, 12);
+      ui_nerd(l, n);
+    }
+  } else { fill_page(); theme()->page(&page); }
+  int nerd_alone = screen == SCR_WATCH && show_osd;
+  int up = SDL_GetTicks() < toast_until && !nerd_alone, vol = SDL_GetTicks() < vol_until && theme()->volume && !nerd_alone;
+  if (up) theme()->toast(toast, 0);
+  if (vol) theme()->volume(vol_last, 20, mute_last);
+  seen(screen); seen(tv_state()); seen(pick_open); seen(show_osd); seen(up); seen(vol); seen(vol ? vol_last : 0);
+  if (seen_now != seen_last) { seen_last = seen_now; lively(); }
+}
+
+// How often the screen wants drawing now, in ms (FRAME_MS: at every refresh), new pictures aside.
+static Uint32 redraw_every(void) {
+  if (SDL_GetTicks() < lively_until || tv_state() == TV_TUNING || leave_at || (audio_at && screen == SCR_WATCH && !show_osd)) return FRAME_MS;
+  return screen == SCR_LOADING || spinning || ui_scrolling() ? MOVING_MS : REST_MS;
+}
+
 int main(int argc, char **argv) {
   const char *dir = argc > 1 ? argv[1] : ".";
   const char *pak = argc > 2 ? argv[2] : ".";
@@ -803,6 +879,7 @@ int main(int argc, char **argv) {
   snprintf(set.pak_dir, sizeof set.pak_dir, "%s", pak);
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+  net_certs(pak);
   avformat_network_init();
   av_log_set_level(AV_LOG_ERROR);
   av_log_set_callback(log_masked);
@@ -828,13 +905,17 @@ int main(int argc, char **argv) {
 
   int held = -1; Uint32 repeat_at = 0;
   int l2 = 0, r2 = 0;
+  Uint32 last_draw = 0; int always = old_way("redraw");
   while (running) {
     SDL_Event e;
+    // A button after a rest: drawn once unseen as it was, so what the button moves starts now and not at the last draw
+    SDL_PumpEvents();
+    if (!always && SDL_HasEvent(SDL_CONTROLLERBUTTONDOWN) && SDL_GetTicks() - last_draw > 40) draw();
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_QUIT) running = 0;
       if (e.type == SDL_CONTROLLERBUTTONDOWN) {
         int b = e.cbutton.button;
-        on_button(b);
+        on_button(b); lively();
         if (b == BTN_UP || b == BTN_DOWN || b == BTN_LEFT || b == BTN_RIGHT) { held = b; repeat_at = SDL_GetTicks() + 400; }
       }
       if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == held) held = -1;
@@ -842,7 +923,7 @@ int main(int argc, char **argv) {
         int *st = e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? &l2 : e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT ? &r2 : NULL;
         if (st) {
           int down = e.caxis.value > 16000;
-          if (down && !*st) on_button(st == &l2 ? BTN_L2 : BTN_R2);
+          if (down && !*st) { on_button(st == &l2 ? BTN_L2 : BTN_R2); lively(); }
           *st = down;
         }
       }
@@ -854,7 +935,8 @@ int main(int argc, char **argv) {
       leave_at = 0;
       channel_list_free(&chans); chans = loaded; memset(&loaded, 0, sizeof loaded);
       load_done = 0; screen = SCR_INDEX; cursor = top = 0;
-      fprintf(stderr, "%d channels loaded\n", chans.n);
+      fprintf(stderr, "%d channels loaded%s\n", chans.n, net_cert_refused == 1 ? ", a certificate wasn't valid today" : net_cert_refused ? ", a certificate was refused" : "");
+      if (net_cert_refused) { snprintf(toast, sizeof toast, net_cert_refused == 1 ? "Lists not updated. Is the date right?" : "Lists not updated: certificate refused"); toast_until = SDL_GetTicks() + 6000; }
       if (shots_dir) { shots(shots_dir); running = 0; break; }
       // Start on the channel watched last, like a TV.
       if (set.last_channel[0]) {
@@ -876,58 +958,21 @@ int main(int argc, char **argv) {
     }
     logos_pump();
     if (guide_arrived) { guide_arrived = 0; say("TV guide updated (used next start)"); }
-    ui_frame();
-    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren);
-    if (tv_state() != TV_OFF) tv_render();
-    static Uint32 last_frame; Uint32 now_f = SDL_GetTicks();
+    Uint32 wait; int fresh = tv_update(&wait);
+    static Uint32 last_pass; Uint32 now_f = SDL_GetTicks();
     if (screen == SCR_WATCH && tv_state() == TV_PLAYING && !tv_paused() && nview) {
       if (session_ch != view[watch_index]) { session_ch = view[watch_index]; session_ms = 0; }
-      if (last_frame && now_f - last_frame < 1000) session_ms += now_f - last_frame;
+      if (last_pass && now_f - last_pass < 1000) session_ms += now_f - last_pass;
       watch_commit(0);   // long sessions are saved every 5 minutes
     }
-    last_frame = now_f;
-    if (screen == SCR_WATCH) {
-      int plain_loading = set.plain_tuning && tv_state() == TV_TUNING;
-      // stats for nerds (SELECT) is shown alone: the info goes down, the messages wait
-      if (nview) theme()->banner(view[watch_index], watch_index + 1, !show_osd && (plain_loading || SDL_GetTicks() < banner_until));
-      // plain tuning screen: the channel info stays up with LOADING (or RECONNECTING), in the theme's style; and
-      // BUFFERING over a frozen picture when the stream runs dry while playing
-      {   // waiting: a card in the middle with a ring of dots running round (none without Wi-Fi: nothing to wait for)
-        int r = tv_retries(), nowifi = !wifi_up(), paused = tv_paused();
-        char l[48], v[110];
-        snprintf(v, sizeof v, "%s", nowifi ? "Turn it on to keep watching" : nview ? view[watch_index]->name : "");
-        if (paused) {   // how much is held while paused: what you'll be behind live once it plays on
-          int sec = (int)(tv_behind_ms() / 1000);
-          if (tv_pause_full()) snprintf(v, sizeof v, "%d:%02d held · the memory is full", sec / 60, sec % 60);
-          else if (sec) snprintf(v, sizeof v, "%d:%02d behind live · START plays on", sec / 60, sec % 60);
-          else snprintf(v, sizeof v, "START plays on");
-        }
-        if (nowifi) snprintf(l, sizeof l, "NO WI-FI");
-        else if (paused) snprintf(l, sizeof l, "PAUSED");
-        else if (!plain_loading) snprintf(l, sizeof l, "BUFFERING");
-        else if (r) snprintf(l, sizeof l, "RECONNECTING %d OF 3", r);
-        else snprintf(l, sizeof l, "TUNING IN");
-        ui_busy(!show_osd && (nowifi || plain_loading || tv_buffering() || paused), l, v, !nowifi && !paused);
-      }
-      if (!show_osd) { char sub[512]; tv_subtitle(sub, sizeof sub); ui_subtitle(sub); }
-      if (pick_open && SDL_GetTicks() - pick_at > PICK_MS) pick_open = 0;
-      {
-        static const char *tabs[2] = { "Audio", "Subtitles" };
-        PickList l; pick_list(pick_tab, &l);
-        int two = pick_audios() >= 2 && pick_subs();
-        ui_picker(pick_open && !show_osd, two ? tabs : tabs + pick_tab, two ? 2 : 1, two ? pick_tab : 0, l.ptr, l.n, pick_cur, l.in_use);
-      }
-      if (audio_at && !show_osd && !ui_audio(audio_label, audio_at)) audio_at = 0;
-      if (show_osd) {   // stats for nerds (SELECT)
-        char l[12][96]; int n = tv_nerd(l, 12);
-        ui_nerd(l, n);
-      }
-    } else { fill_page(); theme()->page(&page); }
-    int nerd_alone = screen == SCR_WATCH && show_osd;
-    if (SDL_GetTicks() < toast_until && !nerd_alone) theme()->toast(toast, 0);
+    last_pass = now_f;
     volume_poll();
-    if (SDL_GetTicks() < vol_until && theme()->volume && !nerd_alone) theme()->volume(vol_last, 20, mute_last);
-    SDL_RenderPresent(ren);
+    Uint32 every = always ? 0 : held >= 0 ? FRAME_MS : redraw_every(), gone = SDL_GetTicks() - last_draw;
+    int drew = fresh || gone >= every;
+    if (drew) { last_draw = SDL_GetTicks(); draw(); SDL_RenderPresent(ren); }
+    else { if (wait > every - gone) wait = every - gone; SDL_Delay(wait ? wait : 1); }
+    perf_tick(screen == SCR_LOADING ? "loading" : tv_paused() ? "paused" : screen == SCR_WATCH ? (tv_state() == TV_PLAYING ? "watching" : tv_state() == TV_NO_SIGNAL ? "no signal" : "tuning")
+              : tv_state() == TV_PLAYING ? "menu over tv" : "menu", drew);
   }
   watch_commit(1);
   if (!shots_dir) power_off();

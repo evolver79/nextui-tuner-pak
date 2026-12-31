@@ -242,7 +242,7 @@ static int cmp_channel(const void *a, const void *b) {
 }
 
 void sources_build(const Settings *s, ChannelList *out, int force, ProgressFn cb, void *ud) {
-  ChannelList all = {0};
+  ChannelList all = {0}; net_cert_refused = 0;
   // Pluto/Samsung guides are small and reach only hours ahead: 6 h. Provider and own guides: a day.
   long guide_age = force ? 0 : 6 * 3600, list_age = force ? 0 : 24 * 3600, day = force ? 0 : 24 * 3600;
   char tmp[256], url[256], name[64], msg[96];
@@ -348,7 +348,8 @@ void sources_build(const Settings *s, ChannelList *out, int force, ProgressFn cb
     if (!add_xtream(x, xtream[x][0], xtream[x][1], xtream[x][2], xtream[x][3], &all, list_age, day, cb, ud)) {
       failed++; fprintf(stderr, "xtream account %d: no channels (login or server?)\n", x + 1);
     }
-  if (failed) snprintf(sources_warning, sizeof sources_warning, "%d of your playlists gave no channels (download failed?)", failed);
+  if (failed) snprintf(sources_warning, sizeof sources_warning, net_cert_refused == 1 ? "%d of your playlists gave no channels (is the date right?)" :
+                       net_cert_refused ? "%d of your playlists gave no channels (certificate refused)" : "%d of your playlists gave no channels (download failed?)", failed);
   k = 0; save = NULL;
   for (char *t = strtok_r(guides, " ", &save); t; t = strtok_r(NULL, " ", &save), k++) {
     cb("Fetching your guides...", ud);

@@ -45,6 +45,7 @@ typedef struct {
 extern const Theme *THEMES[]; extern const int NTHEMES;
 int  themes_init(SDL_Renderer *r, const char *pak_dir);   // the Dot UI, fonts from <pak>/fonts; 0 on success
 void ui_frame(void);          // once per frame, before anything is drawn
+int  ui_scrolling(void);       // the page last drawn has a long title scrolling by
 void themes_still(int on);    // screenshots: nothing blinks
 void draw_testcard(void);     // the test card (also shown by the TV engine on long waits)
 // The TV engine's own screens, in the same look:

@@ -61,6 +61,7 @@ If an Xtream provider's streams don't play, add `m3u8` at the end of its line to
 
 - **Privacy:** favourites, history and playlists stay on your SD card. Logs (`Logs/Tuner.txt`) never record playlist URLs, stream URLs or Xtream credentials (URLs are redacted to `[url]`).
 - **Channel won't play / stutters:** free streams come and go — try another channel, refresh in Settings, check Hardware decoding (Brick), or lower Max quality.
+- **"Its certificate…":** Tuner only opens `https` addresses with a valid certificate. If many channels say this, check the device's date.
 - **Logs:** attach `Logs/Tuner.txt` from the SD card when opening an [issue](../../issues).
 
 ## Building
@@ -70,7 +71,7 @@ Requires Docker (cross-compiles `arm64` on `x86_64` Debian bullseye, linking FFm
 ```sh
 git clone --recursive https://github.com/evolver79/nextui-tuner-pak
 # download ffmpeg-6.1.2.tar.xz from https://ffmpeg.org/releases/ into deps/
-build/build-ffmpeg.sh   # minimal static ffmpeg 6.1.2 (with build/ffmpeg-hls-interleave.patch)
+build/build-ffmpeg.sh   # minimal static ffmpeg 6.1.2 (with the patches in build/)
 build/build-app.sh      # -> build/out/tuner
 ./package.sh            # -> dist/Tuner.pak.zip
 build/shots.sh          # headless screenshots (DOT_SCREEN=1280x720, 720x480, 720x720, ...)
@@ -84,6 +85,7 @@ Hardware decoding (`src/hwdec.c`) loads Allwinner CedarC libraries from `/usr/li
 - [FFmpeg](https://ffmpeg.org) 6.1.2: LGPL 2.1 ([LICENSE-ffmpeg-LGPL](LICENSE-ffmpeg-LGPL)), statically linked (relinkable from this repo)
 - [cJSON](https://github.com/DaveGamble/cJSON): MIT (`src/vendor/LICENSE-cJSON`)
 - Fonts (Doto, Geist): SIL OFL via [Dot](https://github.com/evolver79/nextui-dotui)
+- Certificate authorities (`cacert.pem`): [Mozilla's list](https://curl.se/docs/caextract.html), MPL 2.0
 - Channel lists & guides: [iptv-org](https://github.com/iptv-org/iptv), [i.mjh.nz](https://i.mjh.nz), [epgshare01](https://epgshare01.online)
 
 ## Legal

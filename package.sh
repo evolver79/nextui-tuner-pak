@@ -9,12 +9,12 @@ mkdir -p dist
 rm -f dist/Tuner.pak.zip
 rm -rf Tuner.pak/fonts && cp -r ui/dot/fonts Tuner.pak/fonts   # Dot's fonts (ui/dot is a submodule)
 if command -v zip >/dev/null 2>&1; then
-  (cd Tuner.pak && zip -q -X -r ../dist/Tuner.pak.zip tuner launch.sh fonts playlists.example.txt LICENSE-cJSON LICENSE-ffmpeg-LGPL)
+  (cd Tuner.pak && zip -q -X -r ../dist/Tuner.pak.zip tuner launch.sh fonts playlists.example.txt cacert.pem LICENSE-cJSON LICENSE-ffmpeg-LGPL)
   unzip -l dist/Tuner.pak.zip
 else
   python3 -c '
 import os, zipfile
-items = ["tuner", "launch.sh", "fonts", "playlists.example.txt", "LICENSE-cJSON", "LICENSE-ffmpeg-LGPL"]
+items = ["tuner", "launch.sh", "fonts", "playlists.example.txt", "cacert.pem", "LICENSE-cJSON", "LICENSE-ffmpeg-LGPL"]
 with zipfile.ZipFile("dist/Tuner.pak.zip", "w", zipfile.ZIP_DEFLATED) as z:
     for item in items:
         p = os.path.join("Tuner.pak", item)

@@ -23,10 +23,7 @@ static char *get(const char *url, const char *ua, char *final, size_t fn) {
   char *buf = NULL; size_t n = 0, cap = 0;
   if (final) snprintf(final, fn, "%s", url);
   int ret = avio_open2(&io, url, AVIO_FLAG_READ, NULL, &opt);
-  if (ret < 0) {   // why, with the address up to its query (no tokens in the log)
-    char e[96]; av_strerror(ret, e, sizeof e);
-    int l = (int)strcspn(url, "?"); fprintf(stderr, "subtitles: %s (%.*s)\n", e, l > 120 ? 120 : l, url);
-  }
+  if (ret < 0) { char e[96]; av_strerror(ret, e, sizeof e); fprintf(stderr, "subtitles: %s\n", e); }   // never the address: an Xtream login is in its path
   if (ret >= 0) {
     unsigned char chunk[16384]; int r;
     while ((r = avio_read(io, chunk, sizeof chunk)) > 0 && n < 4 << 20) {
